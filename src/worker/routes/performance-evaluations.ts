@@ -145,13 +145,14 @@ performanceEvaluationRoutes.put('/:id', requirePerm('performance_evaluation.upda
   const sum=scores.reduce((a,s)=>a+s.score,0),max=scores.length*Math.max(...scale);
   const performancePercent=max?sum/max*100:0;
   const attendanceScore=row.evaluation_type==='annual'?num(body.attendanceScore,'คะแนนสถิติ',0,100):null;
+  const attendanceBody=body.attendance&&typeof body.attendance==='object'?body.attendance as Record<string,unknown>:{};
   const attendance={
-    sick:num(body.attendance?.sickDays??0,'วันลาป่วย',0,366),
-    personal:num(body.attendance?.personalDays??0,'วันลากิจ',0,366),
-    absent:num(body.attendance?.absentDays??0,'วันขาดงาน',0,366),
-    lateCount:num(body.attendance?.lateCount??0,'จำนวนครั้งมาสาย',0,10000),
-    lateMinutes:num(body.attendance?.lateMinutes??0,'นาทีมาสาย',0,100000),
-    warnings:num(body.attendance?.warningCount??0,'จำนวนใบเตือน',0,1000)
+    sick:num(attendanceBody.sickDays??0,'วันลาป่วย',0,366),
+    personal:num(attendanceBody.personalDays??0,'วันลากิจ',0,366),
+    absent:num(attendanceBody.absentDays??0,'วันขาดงาน',0,366),
+    lateCount:num(attendanceBody.lateCount??0,'จำนวนครั้งมาสาย',0,10000),
+    lateMinutes:num(attendanceBody.lateMinutes??0,'นาทีมาสาย',0,100000),
+    warnings:num(attendanceBody.warningCount??0,'จำนวนใบเตือน',0,1000)
   };
   const total=row.evaluation_type==='annual'
     ? performancePercent*Number(row.performance_weight)+Number(attendanceScore)*Number(row.attendance_weight)
