@@ -14,8 +14,8 @@ export async function runPerformanceEvaluationSchedule(db: D1Database, today: st
 
   const fallback = await db.prepare(
     `SELECT u.id FROM users u JOIN user_roles ur ON ur.user_id=u.id JOIN roles r ON r.id=ur.role_id
-     WHERE r.code IN ('hr_admin','hr_manager','super_admin') AND u.active=1
-     ORDER BY CASE r.code WHEN 'hr_admin' THEN 0 WHEN 'hr_manager' THEN 1 ELSE 2 END,u.id LIMIT 1`,
+     WHERE r.code IN ('hr_staff','hr_manager','super_admin') AND u.active=1
+     ORDER BY CASE r.code WHEN 'hr_staff' THEN 0 WHEN 'hr_manager' THEN 1 ELSE 2 END,u.id LIMIT 1`,
   ).first<{ id: number }>();
   if (!fallback) return 0;
 
