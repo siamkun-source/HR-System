@@ -134,25 +134,26 @@ INSERT INTO performance_eval_criteria SELECT NULL,id,'ทัศนคติเ�
 INSERT INTO performance_eval_criteria SELECT NULL,id,'ทัศนคติเชิงบวก','สร้างสรรค์',11,1 FROM performance_eval_templates WHERE code='PROBATION_7_15';
 INSERT INTO performance_eval_criteria SELECT NULL,id,'ทัศนคติเชิงบวก','ปฏิบัติตามนโยบาย',12,1 FROM performance_eval_templates WHERE code='PROBATION_7_15';
 
+WITH criteria(criterion,category,sort_order) AS (VALUES
+  ('ความสามารถในการเรียนรู้งานและเข้าใจหน้าที่','ความรู้ความสามารถ',1),
+  ('การเชื่อฟังคำสั่งหัวหน้างาน','วินัยและความรับผิดชอบ',2),
+  ('ความรับผิดชอบ','วินัยและความรับผิดชอบ',3),
+  ('สถิติการมาทำงาน','วินัยและความรับผิดชอบ',4),
+  ('ความคิดริเริ่มสร้างสรรค์','ทัศนคติเชิงบวก',5),
+  ('ไหวพริบในการแก้ปัญหา','ความรู้ความสามารถ',6),
+  ('การสื่อสาร','การทำงานร่วมกับทีม',7),
+  ('การทำงานเป็นทีม','การทำงานร่วมกับทีม',8),
+  ('มนุษยสัมพันธ์','การทำงานร่วมกับทีม',9),
+  ('ความซื่อสัตย์และความน่าเชื่อถือ','วินัยและความรับผิดชอบ',10),
+  ('การปฏิบัติตามกฎระเบียบ','วินัยและความรับผิดชอบ',11),
+  ('การเข้าร่วมกิจกรรมและนโยบายบริษัท','ทัศนคติเชิงบวก',12),
+  ('ความเอาใจใส่และความพยายามในการทำงาน','ทัศนคติเชิงบวก',13),
+  ('ทักษะการบริหารและสอนงาน','ภาวะผู้นำ',14),
+  ('การจัดลำดับความสำคัญและวางแผนงาน','การวางแผน',15)
+)
 INSERT INTO performance_eval_criteria(template_id,category,criterion,sort_order)
-SELECT t.id,c.category,c.criterion,c.sort_order FROM performance_eval_templates t
-JOIN (
-  SELECT 'ความสามารถในการเรียนรู้งานและเข้าใจหน้าที่' criterion,'ความรู้ความสามารถ' category,1 sort_order UNION ALL
-  SELECT 'การเชื่อฟังคำสั่งหัวหน้างาน','วินัยและความรับผิดชอบ',2 UNION ALL
-  SELECT 'ความรับผิดชอบ','วินัยและความรับผิดชอบ',3 UNION ALL
-  SELECT 'สถิติการมาทำงาน','วินัยและความรับผิดชอบ',4 UNION ALL
-  SELECT 'ความคิดริเริ่มสร้างสรรค์','ทัศนคติเชิงบวก',5 UNION ALL
-  SELECT 'ไหวพริบในการแก้ปัญหา','ความรู้ความสามารถ',6 UNION ALL
-  SELECT 'การสื่อสาร','การทำงานร่วมกับทีม',7 UNION ALL
-  SELECT 'การทำงานเป็นทีม','การทำงานร่วมกับทีม',8 UNION ALL
-  SELECT 'มนุษยสัมพันธ์','การทำงานร่วมกับทีม',9 UNION ALL
-  SELECT 'ความซื่อสัตย์และความน่าเชื่อถือ','วินัยและความรับผิดชอบ',10 UNION ALL
-  SELECT 'การปฏิบัติตามกฎระเบียบ','วินัยและความรับผิดชอบ',11 UNION ALL
-  SELECT 'การเข้าร่วมกิจกรรมและนโยบายบริษัท','ทัศนคติเชิงบวก',12 UNION ALL
-  SELECT 'ความเอาใจใส่และความพยายามในการทำงาน','ทัศนคติเชิงบวก',13 UNION ALL
-  SELECT 'ทักษะการบริหารและสอนงาน','ภาวะผู้นำ',14 UNION ALL
-  SELECT 'การจัดลำดับความสำคัญและวางแผนงาน','การวางแผน',15
-) c ON 1=1 WHERE t.code IN ('PROBATION_30_60_90','ANNUAL_STAFF','ANNUAL_MANAGER')
+SELECT t.id,c.category,c.criterion,c.sort_order FROM performance_eval_templates t CROSS JOIN criteria c
+WHERE t.code IN ('PROBATION_30_60_90','ANNUAL_STAFF','ANNUAL_MANAGER')
 AND (t.code <> 'ANNUAL_STAFF' OR c.sort_order <= 12);
 
 INSERT INTO salary_adjustment_policies(company_id,name,effective_from,active)
