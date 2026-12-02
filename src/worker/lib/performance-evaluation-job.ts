@@ -1,5 +1,3 @@
-import type { D1Database } from '@cloudflare/workers-types';
-
 /**
  * Idempotently creates the five probation checkpoints for recent hires.
  * Annual reviews are intentionally created by HR against the configured company cycle,
