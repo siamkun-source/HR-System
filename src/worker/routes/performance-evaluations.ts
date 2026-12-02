@@ -17,7 +17,7 @@ const num = (v: unknown, label: string, min = 0, max = 100000): number => {
 
 async function evaluation(db: D1Database, id: number) {
   return db.prepare(`SELECT v.*, e.emp_code, e.first_name, e.last_name, e.company_id, e.department_id,
-      c.name AS company_name, t.name AS template_name, t.min_pass_percent, t.performance_weight,
+      c.name AS company_name, e.manager_id, t.name AS template_name, t.min_pass_percent, t.performance_weight,
       t.attendance_weight, t.score_scale_json
     FROM performance_evaluations v
     JOIN employees e ON e.id=v.employee_id
@@ -25,8 +25,10 @@ async function evaluation(db: D1Database, id: number) {
     JOIN performance_eval_templates t ON t.id=v.template_id
     WHERE v.id=?`).bind(id).first<Record<string, any>>();
 }
-function assertScope(user: ReturnType<typeof currentUser>, row: Record<string, any>) {
-  if (!canSeeAll(user.roles) && user.employeeId !== row.employee_id) throw forbidden('ดูได้เฉพาะผลประเมินของตนเอง');
+async function assertScope(db: D1Database, user: ReturnType<typeof currentUser>, row: Record<string, any>) {
+  if (canSeeAll(user.roles) || user.employeeId === row.employee_id) return;
+  if (user.roles.includes('performance_manager') && user.employeeId !== null && row.manager_id === user.employeeId) return;
+  throw forbidden('ดูได้เฉพาะผลประเมินของตนเองหรือพนักงานในสายบังคับบัญชา');
 }
 
 performanceEvaluationRoutes.get('/templates', requirePerm('performance_evaluation.view'), async (c) => {
@@ -72,14 +74,15 @@ performanceEvaluationRoutes.put('/salary-policy', requireSuperAdmin, async (c) =
 
 performanceEvaluationRoutes.get('/', requirePerm('performance_evaluation.view'), async (c) => {
   const user=currentUser(c);
-  const ownOnly=!canSeeAll(user.roles);
+  const managerOnly=user.roles.includes('performance_manager')&&!canSeeAll(user.roles);
+  const ownOnly=!canSeeAll(user.roles)&&!managerOnly;
   const sql=`SELECT v.id,v.employee_id,v.company_id,v.evaluation_type,v.checkpoint_day,v.cycle_year,v.due_date,v.status,
       v.total_score,v.result,v.salary_adjustment,e.emp_code,e.first_name,e.last_name,c.name AS company_name,t.name AS template_name
     FROM performance_evaluations v JOIN employees e ON e.id=v.employee_id
     JOIN companies c ON c.id=v.company_id JOIN performance_eval_templates t ON t.id=v.template_id
-    ${ownOnly?'WHERE v.employee_id=?':''} ORDER BY v.due_date DESC,v.id DESC LIMIT 300`;
+    ${managerOnly?'WHERE (e.manager_id=? OR v.employee_id=?)':ownOnly?'WHERE v.employee_id=?':''} ORDER BY v.due_date DESC,v.id DESC LIMIT 300`;
   const q=c.env.DB.prepare(sql);
-  const {results}=ownOnly?await q.bind(user.employeeId ?? -1).all<Record<string,any>>():await q.all<Record<string,any>>();
+  const {results}=managerOnly?await q.bind(user.employeeId ?? -1,user.employeeId ?? -1).all<Record<string,any>>():ownOnly?await q.bind(user.employeeId ?? -1).all<Record<string,any>>():await q.all<Record<string,any>>();
   return c.json(results);
 });
 
@@ -88,9 +91,9 @@ performanceEvaluationRoutes.post('/', requirePerm('performance_evaluation.create
   const employeeId=num(body.employeeId,'พนักงาน',1,10000000), templateId=num(body.templateId,'แบบประเมิน',1,10000000);
   const dueDate=str(body,'dueDate',{required:true,max:10}) as string;
   if(!/^\d{4}-\d{2}-\d{2}$/.test(dueDate)) throw badRequest('วันที่ประเมินไม่ถูกต้อง');
-  const emp=await db.prepare('SELECT id,company_id FROM employees WHERE id=? AND status IN (\'active\',\'probation\')').bind(employeeId).first<{id:number;company_id:number}>();
+  const emp=await db.prepare('SELECT id,company_id,manager_id FROM employees WHERE id=? AND status IN (\'active\',\'probation\')').bind(employeeId).first<{id:number;company_id:number;manager_id:number|null}>();
   if(!emp) throw notFound('ไม่พบพนักงานที่ยังปฏิบัติงาน');
-  if(!canSeeAll(user.roles) && user.employeeId!==employeeId) throw forbidden();
+  if(!canSeeAll(user.roles) && user.employeeId!==employeeId && !(user.roles.includes('performance_manager') && emp.manager_id===user.employeeId)) throw forbidden();
   const template=await db.prepare('SELECT * FROM performance_eval_templates WHERE id=? AND active=1').bind(templateId).first<Record<string,any>>();
   if(!template) throw notFound('ไม่พบแบบประเมิน');
   const checkpoint=template.evaluation_type==='probation'?num(body.checkpointDay,'รอบทดลองงาน',1,120):null;
@@ -113,7 +116,7 @@ performanceEvaluationRoutes.get('/:id', requirePerm('performance_evaluation.view
   const user=currentUser(c),id=intParam(c.req.param('id'));
   const row=await evaluation(c.env.DB,id);
   if(!row) throw notFound('ไม่พบแบบประเมิน');
-  assertScope(user,row);
+  await assertScope(c.env.DB,user,row);
   const [scores,attendance,approvals,signatures]=await Promise.all([
     c.env.DB.prepare(`SELECT s.criteria_id,s.score,s.comment,c.category,c.criterion,c.sort_order
       FROM performance_eval_scores s JOIN performance_eval_criteria c ON c.id=s.criteria_id
@@ -130,7 +133,7 @@ performanceEvaluationRoutes.put('/:id', requirePerm('performance_evaluation.upda
   const user=currentUser(c),id=intParam(c.req.param('id')),body=await readJson(c),db=c.env.DB;
   const row=await evaluation(db,id);
   if(!row) throw notFound('ไม่พบแบบประเมิน');
-  assertScope(user,row);
+  await assertScope(c.env.DB,user,row);
   if(!['draft','rejected'].includes(row.status)) throw conflict('รายการที่ส่งอนุมัติแล้วไม่สามารถแก้ไขได้');
   if(!Array.isArray(body.scores)) throw badRequest('กรุณาระบุคะแนนรายหัวข้อ');
   const criteria=await db.prepare('SELECT id FROM performance_eval_criteria WHERE template_id=? AND active=1').bind(row.template_id).all<{id:number}>();
@@ -179,12 +182,12 @@ performanceEvaluationRoutes.post('/:id/submit', requirePerm('performance_evaluat
   const user=currentUser(c),id=intParam(c.req.param('id')),db=c.env.DB;
   const row=await evaluation(db,id);
   if(!row) throw notFound('ไม่พบแบบประเมิน');
-  assertScope(user,row);
+  await assertScope(c.env.DB,user,row);
   if(!['draft','rejected'].includes(row.status)) throw conflict('รายการนี้ส่งอนุมัติไปแล้ว');
   const count=await db.prepare('SELECT COUNT(*) n FROM performance_eval_scores WHERE evaluation_id=?').bind(id).first<{n:number}>();
   const expected=await db.prepare('SELECT COUNT(*) n FROM performance_eval_criteria WHERE template_id=? AND active=1').bind(row.template_id).first<{n:number}>();
   if((count?.n??0)!==(expected?.n??0)||(expected?.n??0)===0) throw conflict('กรุณาบันทึกคะแนนครบทุกหัวข้อก่อนส่งอนุมัติ');
-  const roles=row.evaluation_type==='probation'&&row.checkpoint_day===90?['hr_manager','hr_admin','super_admin']:['hr_manager','hr_admin'];
+  const roles=row.evaluation_type==='probation'&&row.checkpoint_day===90?['hr_manager','hr_leader','super_admin']:['hr_manager','hr_leader'];
   await db.batch([
     db.prepare('DELETE FROM performance_eval_approvals WHERE evaluation_id=?').bind(id),
     ...roles.map((role:string,i:number)=>db.prepare('INSERT INTO performance_eval_approvals(evaluation_id,step,role_code) VALUES(?,?,?)').bind(id,i+1,role)),
@@ -203,7 +206,7 @@ performanceEvaluationRoutes.post('/:id/decision', requirePerm('performance_evalu
   if(!['approved','rejected'].includes(String(decision))) throw badRequest('ผลอนุมัติไม่ถูกต้อง');
   const pending=await db.prepare(`SELECT * FROM performance_eval_approvals WHERE evaluation_id=? AND decision='pending' ORDER BY step LIMIT 1`).bind(id).first<Record<string,any>>();
   if(!pending) throw conflict('ไม่พบขั้นตอนอนุมัติที่รอดำเนินการ');
-  const approverRoles:Record<string,string[]>={hr_manager:['hr_manager','hr_leader'],hr_admin:['hr_admin','hr_leader'],super_admin:['super_admin']};
+  const approverRoles:Record<string,string[]>={hr_manager:['hr_manager'],hr_leader:['hr_leader'],super_admin:['super_admin']};
   if(!(approverRoles[pending.role_code]??[pending.role_code]).some((role)=>user.roles.includes(role))) throw forbidden('ไม่มีสิทธิ์อนุมัติในขั้นตอนนี้');
   const comment=str(body,'comment',{max:1000});
   if(decision==='rejected'){
@@ -236,13 +239,13 @@ performanceEvaluationRoutes.post('/:id/signature', requirePerm('performance_eval
   const user=currentUser(c),id=intParam(c.req.param('id')),body=await readJson(c),db=c.env.DB;
   const row=await evaluation(db,id);
   if(!row) throw notFound('ไม่พบแบบประเมิน');
-  assertScope(user,row);
+  await assertScope(c.env.DB,user,row);
   const type=str(body,'signatureType',{required:true,max:30}) as string;
   if(!['evaluator','manager','hr','director','employee_ack'].includes(type)) throw badRequest('ประเภทลายเซ็นไม่ถูกต้อง');
   if(type==='evaluator'&&row.evaluator_user_id!==user.id) throw forbidden('เฉพาะผู้ประเมินที่สร้างรายการเท่านั้นที่ลงนามได้');
   if(type==='employee_ack'&&(user.employeeId!==row.employee_id||row.status!=='approved')) throw forbidden('พนักงานลงนามรับทราบได้หลังอนุมัติครบแล้วเท่านั้น');
   if(['manager','hr','director'].includes(type)){
-    const role=type==='manager'?'hr_manager':type==='hr'?'hr_admin':'super_admin';
+    const role=type==='manager'?'hr_manager':type==='hr'?'hr_leader':'super_admin';
     const approved=await db.prepare(`SELECT id FROM performance_eval_approvals WHERE evaluation_id=? AND role_code=? AND decision='approved' AND actor_user_id=?`).bind(id,role,user.id).first();
     if(!approved) throw forbidden('ต้องอนุมัติในขั้นตอนของตนก่อนลงนาม');
   }
