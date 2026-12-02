@@ -175,3 +175,20 @@ INSERT OR IGNORE INTO role_permissions(role_id,permission)
 SELECT id,'performance_evaluation.update' FROM roles WHERE code IN ('super_admin','hr_admin','hr_manager','hr_leader','hr_staff');
 INSERT OR IGNORE INTO role_permissions(role_id,permission)
 SELECT id,'performance_evaluation.approve' FROM roles WHERE code IN ('super_admin','hr_admin','hr_manager','hr_leader');
+
+-- Give existing logged-in direct supervisors a dedicated evaluation role without granting broad HR access to all employees.
+INSERT OR IGNORE INTO roles(code,name,description,privileged,system)
+VALUES('performance_manager','ผู้บังคับบัญชาประเมินผล','ประเมินและติดตามผลเฉพาะพนักงานในสายบังคับบัญชา',0,1);
+INSERT OR IGNORE INTO user_roles(user_id,role_id)
+SELECT DISTINCT manager.user_id, role.id
+FROM employees report
+JOIN employees manager ON manager.id=report.manager_id
+JOIN users u ON u.id=manager.user_id AND u.active=1
+JOIN roles role ON role.code='performance_manager'
+WHERE manager.user_id IS NOT NULL;
+INSERT OR IGNORE INTO role_permissions(role_id,permission)
+SELECT id,'performance_evaluation.view' FROM roles WHERE code='performance_manager';
+INSERT OR IGNORE INTO role_permissions(role_id,permission)
+SELECT id,'performance_evaluation.create' FROM roles WHERE code='performance_manager';
+INSERT OR IGNORE INTO role_permissions(role_id,permission)
+SELECT id,'performance_evaluation.update' FROM roles WHERE code='performance_manager';
