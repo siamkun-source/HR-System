@@ -27,6 +27,7 @@ import { performanceEvaluationRoutes } from './routes/performance-evaluations';
 import { attendanceExemptionRoutes } from './routes/attendance-exemptions';
 import { bangkokNow } from './lib/time';
 import { runProbationJob } from './lib/probation-job';
+import { runPerformanceEvaluationSchedule } from './lib/performance-evaluation-job';
 import { workersDevRedirect } from '../shared/public-origin';
 
 const app = new Hono<AppEnv>();
@@ -103,6 +104,9 @@ export default {
    * second trigger is the retry of the first: it only does what an earlier run of the same day did not complete.
    */
   async scheduled(event: ScheduledController, env: Env, ctx: ExecutionContext): Promise<void> {
-    ctx.waitUntil(runProbationJob(env.DB, { today: bangkokNow(event.scheduledTime).date, trigger: 'scheduled' }).then(() => undefined));
+    ctx.waitUntil(Promise.allSettled([
+      runProbationJob(env.DB, { today: bangkokNow(event.scheduledTime).date, trigger: 'scheduled' }),
+      runPerformanceEvaluationSchedule(env.DB, bangkokNow(event.scheduledTime).date),
+    ]).then((results) => { for (const result of results) if (result.status === 'rejected') console.error('Scheduled HR job failed', result.reason); }));
   },
 } satisfies ExportedHandler<Env>;
