@@ -202,6 +202,7 @@ performanceEvaluationRoutes.post('/:id/decision', requirePerm('performance_evalu
   const row=await evaluation(db,id);
   if(!row) throw notFound('ไม่พบแบบประเมิน');
   if(row.status!=='pending_approval') throw conflict('รายการนี้ไม่ได้อยู่ระหว่างอนุมัติ');
+  if(row.evaluator_user_id===user.id) throw forbidden('ผู้ประเมินไม่สามารถอนุมัติรายการที่ตนเองประเมินได้');
   const decision=body.decision;
   if(!['approved','rejected'].includes(String(decision))) throw badRequest('ผลอนุมัติไม่ถูกต้อง');
   const pending=await db.prepare(`SELECT * FROM performance_eval_approvals WHERE evaluation_id=? AND decision='pending' ORDER BY step LIMIT 1`).bind(id).first<Record<string,any>>();
