@@ -25,7 +25,7 @@ async function evaluation(db: D1Database, id: number) {
     JOIN performance_eval_templates t ON t.id=v.template_id
     WHERE v.id=?`).bind(id).first<Record<string, any>>();
 }
-async function assertScope(db: D1Database, user: ReturnType<typeof currentUser>, row: Record<string, any>) {
+function assertScope(user: ReturnType<typeof currentUser>, row: Record<string, any>) {
   if (canSeeAll(user.roles) || user.employeeId === row.employee_id) return;
   if (user.roles.includes('performance_manager') && user.employeeId !== null && row.manager_id === user.employeeId) return;
   throw forbidden('ดูได้เฉพาะผลประเมินของตนเองหรือพนักงานในสายบังคับบัญชา');
@@ -116,7 +116,7 @@ performanceEvaluationRoutes.get('/:id', requirePerm('performance_evaluation.view
   const user=currentUser(c),id=intParam(c.req.param('id'));
   const row=await evaluation(c.env.DB,id);
   if(!row) throw notFound('ไม่พบแบบประเมิน');
-  await assertScope(c.env.DB,user,row);
+  assertScope(user,row);
   const [scores,attendance,approvals,signatures]=await Promise.all([
     c.env.DB.prepare(`SELECT s.criteria_id,s.score,s.comment,c.category,c.criterion,c.sort_order
       FROM performance_eval_scores s JOIN performance_eval_criteria c ON c.id=s.criteria_id
@@ -133,7 +133,7 @@ performanceEvaluationRoutes.put('/:id', requirePerm('performance_evaluation.upda
   const user=currentUser(c),id=intParam(c.req.param('id')),body=await readJson(c),db=c.env.DB;
   const row=await evaluation(db,id);
   if(!row) throw notFound('ไม่พบแบบประเมิน');
-  await assertScope(c.env.DB,user,row);
+  assertScope(user,row);
   if(!['draft','rejected'].includes(row.status)) throw conflict('รายการที่ส่งอนุมัติแล้วไม่สามารถแก้ไขได้');
   if(!Array.isArray(body.scores)) throw badRequest('กรุณาระบุคะแนนรายหัวข้อ');
   const criteria=await db.prepare('SELECT id FROM performance_eval_criteria WHERE template_id=? AND active=1').bind(row.template_id).all<{id:number}>();
@@ -182,7 +182,7 @@ performanceEvaluationRoutes.post('/:id/submit', requirePerm('performance_evaluat
   const user=currentUser(c),id=intParam(c.req.param('id')),db=c.env.DB;
   const row=await evaluation(db,id);
   if(!row) throw notFound('ไม่พบแบบประเมิน');
-  await assertScope(c.env.DB,user,row);
+  assertScope(user,row);
   if(!['draft','rejected'].includes(row.status)) throw conflict('รายการนี้ส่งอนุมัติไปแล้ว');
   const count=await db.prepare('SELECT COUNT(*) n FROM performance_eval_scores WHERE evaluation_id=?').bind(id).first<{n:number}>();
   const expected=await db.prepare('SELECT COUNT(*) n FROM performance_eval_criteria WHERE template_id=? AND active=1').bind(row.template_id).first<{n:number}>();
@@ -240,7 +240,7 @@ performanceEvaluationRoutes.post('/:id/signature', requirePerm('performance_eval
   const user=currentUser(c),id=intParam(c.req.param('id')),body=await readJson(c),db=c.env.DB;
   const row=await evaluation(db,id);
   if(!row) throw notFound('ไม่พบแบบประเมิน');
-  await assertScope(c.env.DB,user,row);
+  assertScope(user,row);
   const type=str(body,'signatureType',{required:true,max:30}) as string;
   if(!['evaluator','manager','hr','director','employee_ack'].includes(type)) throw badRequest('ประเภทลายเซ็นไม่ถูกต้อง');
   if(type==='evaluator'&&row.evaluator_user_id!==user.id) throw forbidden('เฉพาะผู้ประเมินที่สร้างรายการเท่านั้นที่ลงนามได้');
