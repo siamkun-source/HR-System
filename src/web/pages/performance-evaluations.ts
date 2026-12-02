@@ -18,10 +18,11 @@ export async function renderPerformanceEvaluation(main:HTMLElement):Promise<void
    const emp=h('select',null,h('option',{value:''},'เลือกพนักงาน'),employees.map(x=>h('option',{value:String(x.value)},x.label)));
    const tpl=h('select',null,templates.templates.map(x=>h('option',{value:String(x.id)},x.name)));
    const day=h('select',null),year=h('input',{type:'number',value:String(new Date().getFullYear())}),due=h('input',{type:'date',value:new Date().toISOString().slice(0,10)});
-   const sync=()=>{const t=templates.templates.find(x=>x.id===Number(tpl.value));mount(day,(t?.checkpointDays??[]).map(x=>h('option',{value:String(x)},String(x)+' วัน')));day.hidden=t?.evaluation_type!=='probation';year.parentElement!.hidden=t?.evaluation_type!=='annual';};
+   const dayField=f('รอบทดลองงาน',day),yearField=f('ปีประเมิน',year);
+   const sync=()=>{const t=templates.templates.find(x=>x.id===Number(tpl.value));mount(day,(t?.checkpointDays??[]).map(x=>h('option',{value:String(x)},String(x)+' วัน')));dayField.hidden=t?.evaluation_type!=='probation';yearField.hidden=t?.evaluation_type!=='annual';};
    tpl.addEventListener('change',sync);sync();
    const msg=h('p',{class:'form-msg'});
-   const dlg=modal('สร้างรายการประเมิน',h('div',{class:'grid-form'},f('พนักงาน',emp),f('แบบประเมิน',tpl),f('รอบทดลองงาน',day),f('ปีประเมิน',year),f('วันครบกำหนด',due),msg),[
+   const dlg=modal('สร้างรายการประเมิน',h('div',{class:'grid-form'},f('พนักงาน',emp),f('แบบประเมิน',tpl),dayField,yearField,f('วันครบกำหนด',due),msg),[
     h('button',{class:'btn',onclick:()=>dlg.close()},'ยกเลิก'),
     h('button',{class:'btn primary',onclick:async()=>{try{const t=templates.templates.find(x=>x.id===Number(tpl.value));if(!t||!emp.value||!due.value)throw Error('กรุณากรอกข้อมูลให้ครบ');const r=await post<{id:number}>('/api/performance-evaluations',{employeeId:Number(emp.value),templateId:t.id,dueDate:due.value,...(t.evaluation_type==='probation'?{checkpointDay:Number(day.value)}:{cycleYear:Number(year.value)})});dlg.close();toast('สร้างรายการประเมินแล้ว');reload();open(r.id);}catch(e){msg.textContent=String(e);}}},'สร้างรายการ')
    ]);
