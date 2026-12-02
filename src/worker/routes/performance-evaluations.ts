@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import { Hono } from 'hono';
 import type { AppEnv } from '../env';
 import { currentUser, requireAuth, requirePerm, requireSuperAdmin } from '../auth';
