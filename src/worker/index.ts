@@ -23,6 +23,7 @@ import { holidayRoutes } from './routes/holidays';
 import { attendanceFileRoutes } from './routes/attendance-files';
 import { shiftRoutes } from './routes/shifts';
 import { requestImportRoutes } from './routes/request-imports';
+import { performanceEvaluationRoutes } from './routes/performance-evaluations';
 import { attendanceExemptionRoutes } from './routes/attendance-exemptions';
 import { bangkokNow } from './lib/time';
 import { runProbationJob } from './lib/probation-job';
@@ -76,6 +77,7 @@ app.route('/api/org-design', orgRoutes);
 app.route('/api/org-assignments', crossCompanyRoutes);
 app.route('/api/employees', avatarRoutes);
 app.route('/api/holidays', holidayRoutes);
+app.route('/api/performance-evaluations', performanceEvaluationRoutes);
 app.route('/api', payslipRoutes);
 app.route('/api', overviewRoutes);
 
