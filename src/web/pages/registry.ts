@@ -14,6 +14,7 @@ import { renderHolidays } from './holidays';
 import { renderAttendanceFileHistory, renderAttendanceFileImport } from './attendance-files';
 import { renderShiftGroups, renderShiftSchedule, renderShiftSettings } from './shifts';
 import { renderLeaveImport, renderLeaveImportHistory, renderOvertimeImport, renderOvertimeImportHistory } from './request-imports';
+import { renderPerformanceEvaluation, renderSalaryPolicy } from './performance-evaluations';
 
 export type PageRenderer = (main: HTMLElement, params: URLSearchParams) => Promise<void>;
 
@@ -25,6 +26,8 @@ export const PAGES: Record<string, PageRenderer> = {
   workflow_inbox: renderWorkflowInbox,
   organization: renderOrganization,
   talent: renderTalent,
+  performance_evaluation: renderPerformanceEvaluation,
+  salary_policy: renderSalaryPolicy,
   holiday_calendar: renderHolidays,
   attendance_file_import: renderAttendanceFileImport,
   attendance_file_history: renderAttendanceFileHistory,
