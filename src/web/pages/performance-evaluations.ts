@@ -1,3 +1,4 @@
+/* eslint-disable @typescript-eslint/no-explicit-any */
 import {get,post,put} from '../api';
 import {h,mount,loading,errorBox,modal,toast} from '../dom';
 import {can} from '../app';
