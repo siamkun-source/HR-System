@@ -203,7 +203,8 @@ performanceEvaluationRoutes.post('/:id/decision', requirePerm('performance_evalu
   if(!['approved','rejected'].includes(String(decision))) throw badRequest('ผลอนุมัติไม่ถูกต้อง');
   const pending=await db.prepare(`SELECT * FROM performance_eval_approvals WHERE evaluation_id=? AND decision='pending' ORDER BY step LIMIT 1`).bind(id).first<Record<string,any>>();
   if(!pending) throw conflict('ไม่พบขั้นตอนอนุมัติที่รอดำเนินการ');
-  if(!user.roles.includes(pending.role_code)&&!user.roles.includes('super_admin')) throw forbidden('ไม่มีสิทธิ์อนุมัติในขั้นตอนนี้');
+  const approverRoles:Record<string,string[]>={hr_manager:['hr_manager','hr_leader'],hr_admin:['hr_admin','hr_leader'],super_admin:['super_admin']};
+  if(!(approverRoles[pending.role_code]??[pending.role_code]).some((role)=>user.roles.includes(role))) throw forbidden('ไม่มีสิทธิ์อนุมัติในขั้นตอนนี้');
   const comment=str(body,'comment',{max:1000});
   if(decision==='rejected'){
     await db.batch([
@@ -224,7 +225,7 @@ performanceEvaluationRoutes.post('/:id/decision', requirePerm('performance_evalu
         .bind(row.company_id,row.due_date,row.due_date,row.total_score??0,row.total_score??0,row.company_id).first<{id:number;amount:number}>();
       const passed=Number(row.total_score??0)>=Number(row.min_pass_percent);
       await db.prepare(`UPDATE performance_evaluations SET status='approved',current_step=0,result=?,salary_adjustment=?,updated_at=datetime('now'),updated_by=? WHERE id=?`)
-        .bind(passed?'ผ่านเกณฑ์':'ไม่ผ่านเกณฑ์',row.evaluation_type==='annual'?(policy?.amount??0):null,user.id,id).run();
+        .bind(passed?'ผ่านเกณฑ์':'ไม่ผ่านเกณฑ์',row.evaluation_type==='annual'?(passed?(policy?.amount??0):0):null,user.id,id).run();
     }
   }
   await audit(c,'performance_evaluation.decision','performance_evaluation',id,{decision,step:pending.step,role:pending.role_code});
