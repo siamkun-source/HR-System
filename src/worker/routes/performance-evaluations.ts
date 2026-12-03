@@ -59,7 +59,8 @@ performanceEvaluationRoutes.put('/salary-policy', requireSuperAdmin, async (c) =
   const ranges = body.ranges.map((r: any, i: number) => ({min:num(r.minScore,'คะแนนต่ำสุด',0,100),max:num(r.maxScore,'คะแนนสูงสุด',0,100),amount:num(r.amount,'จำนวนเงิน',0,100000000),sort:i+1}));
   ranges.sort((a,b)=>a.min-b.min);
   for(let i=0;i<ranges.length;i++){
-    if(ranges[i].min>ranges[i].max || (i>0 && ranges[i].min<=ranges[i-1].max)) throw badRequest('ช่วงคะแนนต้องไม่ทับซ้อนกัน');
+    const current=ranges[i],previous=i>0?ranges[i-1]:undefined;
+    if(!current || current.min>current.max || (previous && current.min<=previous.max)) throw badRequest('ช่วงคะแนนต้องไม่ทับซ้อนกัน');
   }
   const first=ranges.at(0),last=ranges.at(-1);
   if(!first || !last || first.min!==0 || last.max!==100) throw badRequest('ช่วงคะแนนต้องครอบคลุม 0 ถึง 100');
