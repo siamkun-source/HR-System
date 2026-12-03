@@ -372,7 +372,11 @@ performanceEvaluationRoutes.get('/:id', async (c) => {
         UNION SELECT evaluator_user_id FROM performance_evaluations WHERE id = ?1 UNION SELECT submitted_by FROM performance_evaluations WHERE id = ?1)`).bind(id).all<{ id: number; display_name: string }>(),
   ]);
   const pending = row.status === 'pending_approval' ? pendingStep(row, approvals) : null;
+  // annual reviews, for those who see salary fields: the policy the final approval would use today (null = none, so
+  // the page can say that no recommendation will be made until a Super Admin defines one)
+  const salaryPolicy = access.seeSalary && row.evaluation_type === 'annual' ? { salaryPolicy: (await applicablePolicy(db, row.company_id, row.due_date)) ?? null } : {};
   return c.json({
+    ...salaryPolicy,
     evaluation: publicEvaluation(row, access),
     criteria: criteria.results,
     scores: scores.results,
@@ -583,10 +587,15 @@ performanceEvaluationRoutes.post('/:id/decision', async (c) => {
   return c.json({ ok: true, status });
 });
 
+/** The active policy for a company on a date: company-specific first, then the all-companies policy. */
+function applicablePolicy(db: D1Database, companyId: number, onDate: string) {
+  return db.prepare(`SELECT id, name, effective_from FROM salary_adjustment_policies WHERE active = 1 AND (company_id = ? OR company_id IS NULL) AND effective_from <= ?
+      ORDER BY CASE WHEN company_id IS NULL THEN 1 ELSE 0 END, effective_from DESC, id DESC LIMIT 1`).bind(companyId, onDate).first<{ id: number; name: string; effective_from: string }>();
+}
+
 /** Recommendation only: the policy band for the score. Never changes a salary, an employee or payroll. */
 async function salaryRecommendation(db: D1Database, companyId: number, onDate: string, score: number) {
-  const policy = await db.prepare(`SELECT id FROM salary_adjustment_policies WHERE active = 1 AND (company_id = ? OR company_id IS NULL) AND effective_from <= ?
-      ORDER BY CASE WHEN company_id IS NULL THEN 1 ELSE 0 END, effective_from DESC, id DESC LIMIT 1`).bind(companyId, onDate).first<{ id: number }>();
+  const policy = await applicablePolicy(db, companyId, onDate);
   if (!policy) return { policyId: null, type: null, value: null };
   const { results } = await db.prepare('SELECT min_score AS min, max_score AS max, grade, adjustment_type AS type, value FROM salary_adjustment_ranges WHERE policy_id = ? ORDER BY min_score')
     .bind(policy.id).all<PolicyBand>();

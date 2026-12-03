@@ -34,6 +34,8 @@ interface Detail {
   users: Record<string, string>;
   access: { edit: boolean; submit: boolean; cancel: boolean; decide: boolean; sign: string[] };
   pending: { label: string; blockedReason: string | null } | null;
+  /** annual reviews, HR / MD / Super Admin only: the salary policy the final approval uses (null = none defined) */
+  salaryPolicy?: { id: number; name: string; effective_from: string } | null;
 }
 
 const STATUS: Record<string, string> = { draft: 'ฉบับร่าง', pending_approval: 'รออนุมัติ', rejected: 'ส่งกลับแก้ไข', approved: 'อนุมัติแล้ว (รอพนักงานรับทราบ)', completed: 'พนักงานรับทราบแล้ว', cancelled: 'ยกเลิก' };
@@ -270,6 +272,12 @@ async function detail(id: number, templates: Template[], reload: () => void): Pr
     h('p', null, h('strong', null, STATUS[e.status] ?? e.status), e.result ? ` · ${e.result}` : '', e.total_score !== null ? ` · ${Number(e.total_score).toFixed(2)}` : '', e.cancel_reason ? ` · ${e.cancel_reason}` : ''),
     d.pending ? h('p', { class: 'muted' }, `ขั้นตอนปัจจุบัน: ${d.pending.label}${!d.access.decide && d.pending.blockedReason ? ` (${d.pending.blockedReason})` : ''}`) : null,
     salary ? h('p', null, `ข้อเสนอปรับค่าจ้างตามหลักเกณฑ์: ${salary}`) : null,
+    // no policy: say so instead of silently showing nothing (the recommendation is made at the final approval)
+    !salary && d.salaryPolicy === null
+      ? h('p', { class: 'alert' }, ['approved', 'completed'].includes(e.status)
+        ? 'อนุมัติแล้วโดยไม่มีข้อเสนอปรับค่าจ้าง เพราะขณะอนุมัติยังไม่มีหลักเกณฑ์ปรับค่าจ้างที่ใช้กับบริษัทนี้'
+        : 'ยังไม่มีหลักเกณฑ์ปรับค่าจ้างที่ใช้กับแบบประเมินนี้ เมื่ออนุมัติครบจะไม่มีข้อเสนอปรับค่าจ้าง จนกว่า Super Admin จะกำหนดที่เมนู หลักเกณฑ์ปรับค่าจ้าง')
+      : null,
     h('h3', null, e.evaluation_type === 'annual' ? 'ส่วนพฤติกรรมและคุณลักษณะ (ระดับ 1–5)' : `หัวข้อการประเมิน (ระดับ ${scale.join(' / ')})`),
     h('div', { class: 'table-wrap' }, h('table', { class: 'table' }, h('thead', null, h('tr', null, ['#', 'หมวด', 'หัวข้อ', 'คะแนน'].map((x) => h('th', null, x)))), h('tbody', null, rows.map((x) => x.node)))),
     kpiInputs.size ? [h('h3', null, 'ผล KPI (% ความสำเร็จ 0–100)'), h('div', { class: 'grid-form' }, [...kpiInputs].map(([k, input]) => field(`${COMPONENT_LABELS[k]} (น้ำหนัก ${weights?.[k]})`, input)))] : null,
