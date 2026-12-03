@@ -22,7 +22,7 @@ HR folder "Present ระบบประเมินผลการปฏิบ�
 | แบบประเมินพนักงานแบบใหม่ 2569.xlsx | annual behaviour criteria: 10 for staff, 10 for management (levels 1–5, whole numbers) | yes |
 | Mเกรดและการปรับเงินเดือนปี 2569 Updated.xlsx, sheet "เกณฑ์" | component weights per group; attendance, leave and warning-letter bands | yes (see note 1) |
 | same workbook, sheet Bonus2026 column AE | grade formula `<65 D, <70 C-, <75 C, <80 C+, <85 B, <90 B+, <95 A, ≥95 A+` | yes |
-| same workbook, sheet "การคำนวน" | salary increase is set by the company per grade (reference 5%, stepped by grade) | configurable bands (note 2) |
+| same workbook, sheet "การคำนวน" | salary increase relative to the grades present in each evaluation group (reference 5%, step = rate ÷ grade levels) | **partly**: fixed bands per company (note 2) |
 | product requirement | 7/15-day checkpoints on a 4-level scale `[4, 3, 2, 1]`, 12 criteria | yes |
 
 Note 1: the generic "Staff" column of sheet "เกณฑ์" puts its 15% on *KPI ฝ่าย/แผนก/หน่วย*, while the per-department
@@ -30,9 +30,18 @@ staff columns split 4/4 between *KPI ฝ่าย/แผนก* (Accounting, Sec
 (Admin, IT, Graphic Design, HR). The ANNUAL_STAFF template stores it as `kpi_dept` 15%; the weight and the result are
 the same, only the label differs.
 
-Note 2: the workbook derives each grade's percentage from the company rate and the number of grade levels in a group.
-The system does not hard-code that: a Super Admin enters the resulting score bands (min score, grade, percent or
-amount) with an effective date, per company or for all companies.
+Note 2 (known gap): sheet "การคำนวน" makes the raise **relative to the cycle's results**. After all grades are known,
+each evaluation group (the sheet names two) is looked at separately. The highest grade that occurs in the group gets the
+company rate (reference 5%), each lower grade that occurs gets the previous rate minus a step, and
+step = company rate ÷ number of grade levels present in the group. The same grade can therefore earn different
+percentages in different groups and years. The system stores one fixed band table per company (score → grade →
+percent or amount, with an effective date), applied at each final approval. It cannot reproduce the per-group, relative
+table on its own. The sheet does not define which employees form each group, or what grades outside a group's range
+get, so this was not built. Interim process: once a cycle's scores are final (all reviews at the MD step), a Super
+Admin derives the percentages from the grades present, enters the policy, and only then does the MD approve. This is
+exact only when every group ends up with the same grade levels. Proposal: a cycle-level "salary recommendation run"
+per company, cycle year and evaluation group. It needs the group definition and the out-of-range rule confirmed by
+HR / management first.
 
 ## Annual score
 
@@ -109,8 +118,8 @@ existing salary / pay-item workflow and its own authorisation.
   company (or all companies) and effective date; the policy and its bands are saved in one D1 batch.
 - No policy: the detail page tells HR / MD / Super Admin that no recommendation will be (or was) made; the approval
   itself is not blocked.
-- Production has no policy until a Super Admin enters one (`/admin/salary-policy`); the values come from the workbook
-  sheet "การคำนวน" (company rate per grade), decided by management, never by the system.
+- Production has no policy until a Super Admin enters one (`/admin/salary-policy`). The values are decided by
+  management, never by the system, following the interim process of note 2.
 
 ## Probation schedule
 
