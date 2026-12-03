@@ -4006,5 +4006,7 @@
  "🔒 งวด": "🔒 Period",
  "🔒 งวด {0}": "🔒 Period {0}",
  "🔒 ใช้คำนวณเงินเดือนแล้ว": "🔒 Already used in payroll calculation",
- "ไม่มีสิทธิ์อนุมัติแบบประเมินของบริษัทนี้": "You may not approve evaluations of this company"
+ "ไม่มีสิทธิ์อนุมัติแบบประเมินของบริษัทนี้": "You may not approve evaluations of this company",
+ "ยังไม่มีหลักเกณฑ์ปรับค่าจ้างที่ใช้กับแบบประเมินนี้ เมื่ออนุมัติครบจะไม่มีข้อเสนอปรับค่าจ้าง จนกว่า Super Admin จะกำหนดที่เมนู หลักเกณฑ์ปรับค่าจ้าง": "No salary adjustment policy applies to this evaluation. The final approval will make no salary recommendation until a Super Admin defines one under Salary adjustment policy.",
+ "อนุมัติแล้วโดยไม่มีข้อเสนอปรับค่าจ้าง เพราะขณะอนุมัติยังไม่มีหลักเกณฑ์ปรับค่าจ้างที่ใช้กับบริษัทนี้": "Approved without a salary recommendation: no salary adjustment policy applied to this company at the time of approval."
 }

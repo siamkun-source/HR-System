@@ -80,6 +80,17 @@ describe('security', () => {
   it('requires a session', async () => {
     expect((await c.anon.get('/api/performance-evaluations')).status).toBe(401);
   });
+  it('a user whose roles lack the module permission is refused by every endpoint', async () => {
+    const roles = H.sql(`SELECT role_id FROM user_roles WHERE user_id = ${uid('it_employee')}`).map((r) => Number(r.role_id));
+    H.sql(`DELETE FROM user_roles WHERE user_id = ${uid('it_employee')}`);
+    try {
+      for (const r of [await c.employee.get('/api/performance-evaluations'), await c.employee.get('/api/performance-evaluations/templates'),
+        await c.employee.get('/api/performance-evaluations/1'), await c.employee.post('/api/performance-evaluations/1/decision', { decision: 'approved' })]) expect(r.status).toBe(403);
+    } finally {
+      H.sql(roles.map((r) => `INSERT INTO user_roles (user_id, role_id) VALUES (${uid('it_employee')}, ${r});`).join(' '));
+    }
+    expect((await c.employee.get('/api/performance-evaluations')).status).toBe(200);
+  });
   it('nobody can create an evaluation of themselves; employees cannot create for others', async () => {
     expect((await createAnnual(c.employee, 2026)).status).toBe(403);
     expect((await createAnnual(c.employee, 2026, empId('E006'))).status).toBe(404);
@@ -182,6 +193,9 @@ describe('annual review: create, score, approve chain', () => {
     expect(r.body.status).toBe('approved');
     expect(H.sql(`SELECT salary_policy_id, salary_adjustment_type FROM performance_evaluations WHERE id = ${annualId}`)[0]).toEqual({ salary_policy_id: null, salary_adjustment_type: null });
     expect((await decide(c.admin)).status).toBe(409);
+    // HR / MD are told that no policy applies; others never see the policy field
+    expect((await c.hr.get(`/api/performance-evaluations/${annualId}`)).body.salaryPolicy).toBeNull();
+    expect((await c.sup.get(`/api/performance-evaluations/${annualId}`)).body).not.toHaveProperty('salaryPolicy');
   });
 
   it('signatures: only for one\'s own step; the employee acknowledges once, after approval', async () => {
@@ -227,6 +241,20 @@ describe('salary adjustment policy (recommendation only)', () => {
     expect(H.sql(`SELECT base_salary FROM employees WHERE emp_code = 'E007'`)[0]!.base_salary).toBe(salaryBefore);
     expect((await c.hr.get(`/api/performance-evaluations/${id}`)).body.evaluation.salary_adjustment_value).toBe(2);
     expect((await c.sup.get(`/api/performance-evaluations/${id}`)).body.evaluation).not.toHaveProperty('salary_adjustment_value');
+    expect((await c.hr.get(`/api/performance-evaluations/${id}`)).body.salaryPolicy).toMatchObject({ name: 'zz_test policy', effective_from: '2000-01-01' });
+  });
+
+  it('two simultaneous decisions on one step: exactly one is recorded', async () => {
+    const id = (await createAnnual(c.sup, 2024)).body.id as number;
+    expect((await c.sup.put(`/api/performance-evaluations/${id}`, annualBody())).status).toBe(200);
+    expect((await c.sup.post(`/api/performance-evaluations/${id}/submit`)).status).toBe(200);
+    const decide = () => c.dm.post(`/api/performance-evaluations/${id}/decision`, { decision: 'approved' });
+    const statuses = (await Promise.all([decide(), decide()])).map((r) => r.status).sort();
+    expect(statuses[0]).toBe(200);
+    expect([403, 409]).toContain(statuses[1]);
+    expect(n(`SELECT COUNT(*) AS n FROM performance_eval_approvals WHERE evaluation_id = ${id} AND decision = 'approved' AND actor_user_id = ${uid('it_locktest')}`)).toBe(1);
+    expect(n(`SELECT COUNT(*) AS n FROM audit_logs WHERE entity = 'performance_evaluation' AND entity_id = '${id}' AND action = 'performance_evaluation.decision'`)).toBe(1);
+    expect((await c.staff.post(`/api/performance-evaluations/${id}/cancel`, { reason: 'zz_test cleanup' })).status).toBe(200);
   });
 });
 
@@ -277,9 +305,12 @@ describe('probation checkpoints', () => {
     expect((await c.sup.post(`/api/performance-evaluations/${id}/cancel`, { reason: 'x' })).status).toBe(403);
     expect((await c.staff.post(`/api/performance-evaluations/${id}/cancel`, {})).status).toBe(400);
     expect((await c.staff.post(`/api/performance-evaluations/${id}/cancel`, { reason: 'zz_test duplicate' })).status).toBe(200);
+    // the daily schedule respects the cancellation: it never recreates a checkpoint that exists in any status
+    expect((await c.admin.post('/api/performance-evaluations/admin/run-schedule', {})).status).toBe(200);
+    expect(n(`SELECT COUNT(*) AS n FROM performance_evaluations WHERE employee_id = ${probId} AND checkpoint_day = 15 AND status <> 'cancelled'`)).toBe(0);
     const again = await c.staff.post('/api/performance-evaluations', { employeeId: probId, templateId: tpl.PROBATION_7_15!.id, dueDate: today, checkpointDay: 15 });
     expect(again.status, again.text).toBe(201);
-  });
+  }, 120_000);
 
   it('a resigned employee\'s unsubmitted drafts are cancelled by the schedule; submitted ones are kept', async () => {
     H.sql(`UPDATE employees SET status = 'resigned', termination_date = '${today}' WHERE id = ${probId}`);
@@ -356,4 +387,26 @@ describe('scope across companies', () => {
     const ids = ((await c.staff.get('/api/performance-evaluations')).body as Array<{ id: number }>).map((x) => x.id);
     expect(ids).toEqual(expect.arrayContaining([ownId, otherId]));
   });
+
+  it('the schedule fallback evaluator (no supervisor account) is an HR account whose scope covers the company', async () => {
+    const co = Number(H.sql(`SELECT id FROM companies WHERE code = 'ZZPE'`)[0]!.id);
+    const e = await c.admin.post('/api/m/employees', { emp_code: 'ZPE003', first_name: 'zz_test', last_name: 'no supervisor', company_id: co, hire_date: addDays(today, -9), employment_type: 'probation', status: 'probation', base_salary: 15000 });
+    expect(e.status, e.text).toBe(201);
+    const allScope = "('*', 'employees.*', '*.all', 'employees.all')";
+    const saved = H.sql(`SELECT rp.role_id, rp.permission FROM role_permissions rp JOIN roles r ON r.id = rp.role_id WHERE r.code IN ('hr_staff', 'hr_manager') AND rp.permission IN ${allScope}`);
+    expect(saved.length).toBeGreaterThan(0);
+    H.sql(`DELETE FROM role_permissions WHERE permission IN ${allScope} AND role_id IN (SELECT id FROM roles WHERE code IN ('hr_staff', 'hr_manager'))`);
+    try {
+      // no HR account reaches company ZZPE: nothing is created rather than handing it to another company's HR
+      const run = await c.admin.post('/api/performance-evaluations/admin/run-schedule', {});
+      expect(run.status, run.text).toBe(200);
+      expect(run.body.skippedNoEvaluator).toBeGreaterThanOrEqual(1);
+      expect(n(`SELECT COUNT(*) AS n FROM performance_evaluations WHERE employee_id = ${e.body.id}`)).toBe(0);
+    } finally {
+      H.sql(saved.map((r) => `INSERT INTO role_permissions (role_id, permission) VALUES (${Number(r.role_id)}, '${String(r.permission)}');`).join(' '));
+    }
+    expect((await c.admin.post('/api/performance-evaluations/admin/run-schedule', {})).status).toBe(200);
+    expect(H.sql(`SELECT DISTINCT evaluator_user_id AS n FROM performance_evaluations WHERE employee_id = ${e.body.id}`).map((r) => Number(r.n))).toEqual([uid('it_staff')]);
+    expect(n(`SELECT COUNT(*) AS n FROM performance_evaluations WHERE employee_id = ${e.body.id}`)).toBe(5);
+  }, 120_000);
 });

@@ -1,5 +1,10 @@
 # Employee Performance Evaluation
 
+Operations guide for HR (Thai): [PERFORMANCE-EVALUATION-OPERATIONS.md](PERFORMANCE-EVALUATION-OPERATIONS.md).
+Production checklist: [PERFORMANCE-EVALUATION-PRODUCTION-CHECKLIST.md](PERFORMANCE-EVALUATION-PRODUCTION-CHECKLIST.md).
+
+## Overview
+
 Probation checkpoints (7 / 15 / 30 / 60 / 90 days) and the 2569 annual review, with a per-round approval chain,
 signatures, employee acknowledgement and a Super Admin salary-adjustment policy that produces a **recommendation only**.
 
@@ -63,19 +68,33 @@ as the next round, and earlier rounds stay as history.
 - Audit actions: `performance_evaluation.created / updated / submitted / decision / cancelled / signed /
   acknowledged / schedule_run`, `salary_policy.created / deactivated`.
 
-**Operational step after release:** a Super Admin assigns the role *Managing Director (MD)* to the real MD account in
-บทบาท & สิทธิ์. Until then annual and 90-day evaluations wait at the MD step.
+**Operational step after release:** a Super Admin assigns the role *Managing Director (MD)* to the real MD account
+(ผู้ใช้ระบบ `/admin/users` → edit the user → add the role, keeping the existing ones). Until then annual and 90-day
+evaluations wait at the MD step. See the production checklist for the company-scope rule below.
+
+## Roles and permissions
+
+| Role | `performance_evaluation.view` | `performance_evaluation.manage` | Decides step | Company scope |
+|---|---|---|---|---|
+| super_admin | yes (`*`) | yes (`*`) | – (is not a step role; salary policy and the schedule run are Super Admin only) | all |
+| hr_admin | yes | yes | – | from its other permissions |
+| hr_manager | yes | yes | 3 HR | `employees.all` in production → all companies |
+| hr_staff | yes | yes | – (fallback evaluator) | `employees.all` in production → all companies |
+| managing_director | yes | – | 4 MD | **none of its own**: the linked employee's company, or all companies if the account also holds `employees.all` |
+| every other role (employee, acc_*, hr_leader, hr_payroll, payroll_officer, …) | yes | – | 1 / 2 when the user is the supervisor / department manager | – |
+
+- `view` only opens the page and API (requests without it get 403); the rows each user sees are decided per evaluation
+  (below). 0026 granted it to every role that existed then; a role created later needs it added in บทบาท & สิทธิ์.
+- Company scope: `employees.all` (or `*`, `employees.*`, `*.all`) = every company, otherwise the company of the employee
+  record linked to the account. An account without either reaches no company as HR or MD.
 
 ## Access
 
-- Every role has `performance_evaluation.view` (opens the page; super_admin has `*`), because a supervisor may hold a
-  role without the employee role. The page and API only return evaluations related to the user, as below.
-  A role created later needs the permission added for its holders to see the page.
-- HR (`performance_evaluation.manage`: hr_admin, hr_manager, hr_staff) and the MD role: every evaluation **within their
-  company scope** (`employees.all` = all companies, otherwise their own company), as everywhere else in the system.
+- HR (`performance_evaluation.manage`) and the MD role: every evaluation **within their company scope**.
 - Supervisor and department manager: evaluations of their reporting line. Evaluator and assigned approvers: that evaluation.
 - The evaluated employee: only after approval, read-only, and signs the acknowledgement (`completed`).
-- Salary recommendation fields are returned only to HR, MD and Super Admin.
+- Salary recommendation fields, and the applicable policy of an annual review (`salaryPolicy` in `GET /:id`), are
+  returned only to HR, MD and Super Admin.
 - Out-of-scope evaluations answer 404, not 403.
 
 ## Salary adjustment
@@ -85,9 +104,48 @@ all-companies policy) with `effective_from <= due date` gives the band of the to
 on the evaluation. **No salary, employee, payroll or payslip row is changed.** An actual pay change goes through the
 existing salary / pay-item workflow and its own authorisation.
 
+- Bands are entered as start scores only (first band starts at 0, each band ends where the next begins, the last ends at
+  100), so bands can neither overlap nor leave gaps; 1–20 bands; percent 0–100 or an amount. One active policy per
+  company (or all companies) and effective date; the policy and its bands are saved in one D1 batch.
+- No policy: the detail page tells HR / MD / Super Admin that no recommendation will be (or was) made; the approval
+  itself is not blocked.
+- Production has no policy until a Super Admin enters one (`/admin/salary-policy`); the values come from the workbook
+  sheet "การคำนวน" (company rate per grade), decided by management, never by the system.
+
 ## Probation schedule
 
-Both daily crons run `runPerformanceEvaluationSchedule` next to the probation job (independent: `Promise.allSettled`).
-It creates the five checkpoints once for employees on `probation` hired within 120 days (day N = hire date + N − 1),
-with the supervisor as evaluator (fallback: an active HR Staff / HR Manager account). It cancels only never-submitted
-drafts of employees who resigned / were terminated, or who left probation before the checkpoint's due date.
+Both daily crons (`5 17 * * *` = 00:05 and `5 1 * * *` = 08:05 Bangkok) run `runPerformanceEvaluationSchedule` next to
+the probation job (independent: `Promise.allSettled`), with "today" in Bangkok time.
+
+- Creates the five checkpoints once for employees on `probation` hired within 120 days (day N = hire date + N − 1),
+  including checkpoints whose due date has already passed (they show as overdue drafts; HR cancels the ones that will
+  not be done, with a reason).
+- Evaluator: the supervisor's active account; fallback: the first active HR Staff, then HR Manager account whose company
+  scope covers the employee. No such account → the employee is skipped (`skippedNoEvaluator`), never handed to another
+  company's HR.
+- Idempotent: a checkpoint is inserted only when no non-cancelled row exists, backed by a partial unique index.
+- Cancels only never-submitted drafts of employees who resigned / were terminated, or who left probation before the
+  checkpoint's due date.
+- A run that creates, cancels or skips anything writes one `audit_logs` row: action `performance_evaluation.schedule`,
+  user `system`, details `{today, created, cancelled, skippedNoEvaluator}`. A Super Admin can also run it on demand
+  (`POST /api/performance-evaluations/admin/run-schedule`).
+
+## Approver substitution (not available)
+
+There is no way to change an approver after submission. A step approver is fixed when the evaluation is submitted:
+person steps from the reporting line at that moment (an inactive account is skipped), role steps by role. If a step is
+stuck (the approver left, or is away), HR cancels the evaluation with a reason and creates it again; the cancelled one
+stays as history. A design for a proper substitution is in the operations guide (proposal, not implemented).
+
+## Troubleshooting
+
+| Symptom | Cause | Action |
+|---|---|---|
+| A user sees no menu entry / gets 403 | the user's roles lack `performance_evaluation.view` (role created after 0026) | add the permission to that role in บทบาท & สิทธิ์ |
+| Evaluation waits at "MD" | nobody holds `managing_director` in that company's scope | assign the role (production checklist) |
+| MD gets "ไม่มีสิทธิ์อนุมัติแบบประเมินของบริษัทนี้" | the MD account's scope does not reach the company | link the account to an employee of that company, or give the account `employees.all` through a role |
+| HR Manager cannot decide | the HR Manager is the submitter, the evaluator, or decided another step of this round | another HR Manager decides |
+| "อนุมัติได้เพียงหนึ่งขั้นตอนต่อการส่งหนึ่งครั้ง" | the user already decided a step of this round | another approver; or HR cancels and recreates |
+| 409 on save / submit / decision | someone else changed the evaluation first | reload and repeat |
+| No salary recommendation after approval | no active policy for the company on the due date | Super Admin enters a policy; existing approvals are not recalculated |
+| No probation checkpoints for an employee | status is not `probation`, hired > 120 days ago, or no evaluator in scope (`skippedNoEvaluator` in the schedule audit row) | fix the employee record / supervisor account, then wait for the next cron or run the schedule |
