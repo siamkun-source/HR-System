@@ -115,7 +115,7 @@ CREATE TABLE salary_adjustment_ranges (
 -- Initial templates use the requirements summary; HR can edit the template criteria before operational use.
 INSERT INTO performance_eval_templates(code,name,evaluation_type,checkpoint_days_json,employee_group,min_pass_percent,performance_weight,attendance_weight,score_scale_json)
 VALUES
-('PROBATION_7_15','ทดลองงาน 7 / 15 วัน','probation','[7,15]','all',60,1,0,'[5,4,2,1]'),
+('PROBATION_7_15','ทดลองงาน 7 / 15 วัน','probation','[7,15]','all',60,1,0,'[4,3,2,1]'),
 ('PROBATION_30_60_90','ทดลองงาน 30 / 60 / 90 วัน','probation','[30,60,90]','all',60,1,0,'[5,4,2,1]'),
 ('ANNUAL_STAFF','ประเมินประจำปี - พนักงาน / เจ้าหน้าที่','annual','[]','staff',70,0.6,0.4,'[5,4,3,2,1]'),
 ('ANNUAL_MANAGER','ประเมินประจำปี - หัวหน้าแผนก / ผู้จัดการขึ้นไป','annual','[]','manager',80,0.6,0.4,'[5,4,3,2,1]');
