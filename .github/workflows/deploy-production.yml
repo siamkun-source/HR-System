@@ -1,0 +1,190 @@
+name: Deploy Production
+
+# Manual, guarded production release of hr-system (Worker + D1 migrations).
+# Order: guards → CI result of this exact commit → build → migration state → recovery point → migrations →
+# Worker deploy → health and smoke checks → error check in the Worker logs.
+# A failed migration stops the job before the Worker is deployed. A Worker deploy is never taken as proof that the
+# database migrated: the migration list is checked again after applying.
+# Recovery: D1 Time Travel to the bookmark printed in "Record recovery point" (wrangler d1 time-travel restore),
+# Worker rollback with `wrangler rollback <previous version>`, and scripts/rollback/<migration>.down.sql if needed.
+# A full SQL export is deliberately NOT uploaded as an artifact: production holds personal and payroll data.
+
+on:
+  workflow_dispatch:
+    inputs:
+      confirm_production:
+        description: "Confirm deployment to hr-systems.siamhrbp.com"
+        required: true
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+  actions: read
+  checks: read
+
+concurrency:
+  group: hr-system-production-deploy
+  cancel-in-progress: false
+
+env:
+  D1_NAME: hr-system-db
+  PROD_URL: https://hr-systems.siamhrbp.com
+
+jobs:
+  deploy:
+    name: Validate and deploy Worker
+    if: inputs.confirm_production == true
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    environment: production
+    steps:
+      - name: Guard - main branch only
+        run: |
+          if [ "${GITHUB_REF}" != "refs/heads/main" ]; then
+            echo "::error::Production deploys run from main only (got ${GITHUB_REF})"; exit 1
+          fi
+
+      - name: Checkout
+        uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+
+      - name: Guard - commit is the current tip of main
+        run: |
+          git fetch origin main --quiet
+          if [ "$(git rev-parse origin/main)" != "${GITHUB_SHA}" ]; then
+            echo "::error::${GITHUB_SHA} is not the tip of main ($(git rev-parse origin/main)); re-run on the latest commit"; exit 1
+          fi
+
+      - name: Guard - CI passed for this exact commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          runs=$(gh api "repos/${GITHUB_REPOSITORY}/actions/workflows/ci.yml/runs?head_sha=${GITHUB_SHA}&per_page=20" \
+            --jq '[.workflow_runs[] | select(.status == "completed")] | sort_by(.updated_at) | last | "\(.conclusion) \(.html_url)"')
+          echo "Latest completed CI run for ${GITHUB_SHA}: ${runs:-none}"
+          case "$runs" in success*) ;; *) echo "::error::No successful CI run for ${GITHUB_SHA}"; exit 1;; esac
+
+      - name: Guard - Cloudflare credentials configured
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          [ -n "$CLOUDFLARE_API_TOKEN" ] || { echo "::error::Secret CLOUDFLARE_API_TOKEN is not set"; exit 1; }
+          [ -n "$CLOUDFLARE_ACCOUNT_ID" ] || { echo "::error::Secret CLOUDFLARE_ACCOUNT_ID is not set"; exit 1; }
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+      - name: Install dependencies
+        run: npm ci
+      # CI already ran the full test suite on this commit (guard above); the release build is still verified here
+      - name: Typecheck
+        run: npm run typecheck
+      - name: Build (wrangler dry-run)
+        run: npm run build
+
+      - name: Migration state (before)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -o pipefail
+          npx wrangler d1 migrations list "$D1_NAME" --remote | tee migrations-before.txt
+          curl -fsS --max-time 20 "$PROD_URL/api/health" | tee health-before.json; echo
+
+      - name: Record recovery point (D1 Time Travel bookmark)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -o pipefail
+          npx wrangler d1 time-travel info "$D1_NAME" --json | tee recovery-bookmark.json
+          grep -q '"bookmark"' recovery-bookmark.json || { echo "::error::Could not record a D1 bookmark; not migrating"; exit 1; }
+          npx wrangler deployments list --json | tee deployments-before.json >/dev/null
+          echo "Restore with: npx wrangler d1 time-travel restore $D1_NAME --bookmark <bookmark above>"
+
+      - name: Apply D1 migrations (remote)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -o pipefail
+          npx wrangler d1 migrations apply "$D1_NAME" --remote | tee migrations-apply.txt
+
+      - name: Verify migration state (after)
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -o pipefail
+          npx wrangler d1 migrations list "$D1_NAME" --remote | tee migrations-after.txt
+          grep -q "No migrations to apply" migrations-after.txt || { echo "::error::Migrations still pending after apply; Worker NOT deployed"; exit 1; }
+
+      - name: Deploy Worker to Cloudflare
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          set -o pipefail
+          npm run build:web
+          npx wrangler deploy --message "main ${GITHUB_SHA::7} (run ${GITHUB_RUN_ID})" | tee deploy.txt
+          grep -qE "Current Version ID|Deployed" deploy.txt || { echo "::error::Deploy output has no version"; exit 1; }
+
+      - name: Health and smoke checks
+        run: |
+          set -e
+          for i in 1 2 3 4 5 6; do
+            code=$(curl -s -o health.json -w '%{http_code}' --max-time 20 "$PROD_URL/api/health" || true)
+            [ "$code" = "200" ] && grep -q '"ok":true' health.json && break
+            echo "health attempt $i: HTTP $code"; sleep 10
+          done
+          cat health.json; echo
+          grep -q '"ok":true' health.json || { echo "::error::Health check failed after deploy - start the recovery plan"; exit 1; }
+          check() { got=$(curl -s -o /dev/null -w '%{http_code}' --max-time 20 "$PROD_URL$1"); echo "$1 -> $got (want $2)"; [ "$got" = "$2" ]; }
+          check / 200
+          check /login 200
+          # authenticated APIs must refuse anonymous callers (proves the Worker and its auth middleware answer)
+          check /api/auth/me 401
+          check /api/employees 401
+          check /api/performance-evaluations 401
+          check /api/performance-evaluations/templates 401
+          # the served frontend bundle is the one built from this commit (the API answers 401 before and after a deploy)
+          curl -fsS --max-time 20 "$PROD_URL/assets/app.js" -o served-app.js
+          if ! cmp -s served-app.js public/assets/app.js; then
+            echo "::error::Served /assets/app.js differs from this commit's build"; exit 1
+          fi
+          echo "served app.js matches build: $(sha256sum public/assets/app.js | cut -c1-16)"
+
+      - name: Worker logs - no exceptions during smoke checks
+        env:
+          CLOUDFLARE_API_TOKEN: ${{ secrets.CLOUDFLARE_API_TOKEN }}
+          CLOUDFLARE_ACCOUNT_ID: ${{ secrets.CLOUDFLARE_ACCOUNT_ID }}
+        run: |
+          (timeout 40 npx wrangler tail --format json > tail.jsonl 2>/dev/null || true) &
+          sleep 15
+          for p in /api/health / /api/performance-evaluations; do curl -s -o /dev/null --max-time 20 "$PROD_URL$p" || true; done
+          wait
+          echo "events: $(wc -l < tail.jsonl)"
+          if grep -qE '"outcome":"(exception|exceededCpu|exceededMemory)"' tail.jsonl; then
+            grep -E '"outcome":"(exception|exceededCpu|exceededMemory)"' tail.jsonl | head -5
+            echo "::error::Worker exceptions after deploy - start the recovery plan"; exit 1
+          fi
+
+      - name: Release record
+        if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: release-${{ github.sha }}
+          path: |
+            migrations-*.txt
+            health-before.json
+            health.json
+            recovery-bookmark.json
+            deployments-before.json
+            deploy.txt
+          if-no-files-found: ignore
+          retention-days: 90

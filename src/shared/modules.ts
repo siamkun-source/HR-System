@@ -216,6 +216,7 @@ export const MODULES: readonly ModuleDef[] = [
     key: 'performance', path: '/performance', title: 'ประเมินผล (KPI/OKR)', group: 'hrm', table: 'performance_reviews', description: 'ผลประเมินรายบุคคล', labelExpr: "'PR-' || id", ownerField: 'employee_id',
     fields: [ref('cycle_id', 'รอบประเมิน', 'performance_cycles', RL), ref('employee_id', 'พนักงาน', 'employees', RL), ref('reviewer_employee_id', 'ผู้ประเมิน', 'employees'), num('kpi_score', 'คะแนน KPI (0-5)', { list: true, min: 0, max: 5 }), num('okr_progress', 'ความคืบหน้า OKR (%)', { list: true, min: 0, max: 100 }), sel('rating', 'เกรด', ['1', '2', '3', '4', '5'], L), area('comment', 'ความเห็น'), sel('status', 'สถานะ', ['draft', 'submitted', 'calibrated'], RL)],
   }),
+  page('performance_evaluation', '/performance/evaluations', 'ประเมินผลพนักงาน', 'hrm', 'performance_evaluation.view', '/api/performance-evaluations'),
   page('holiday_calendar', '/holidays', 'ปฏิทินวันหยุด', 'hrm', 'holiday_calendar.view', '/api/holidays'),
   page('attendance_import', '/attendance/import', 'นำเข้าเวลาทำงาน (Feishu)', 'hrm', 'attendance_import.view', '/api/attendance/imports'),
   page('ot_review', '/attendance/ot-review', 'ตรวจสอบ OT (Feishu)', 'hrm', 'ot_review.view', '/api/attendance/ot'),
@@ -350,6 +351,7 @@ export const MODULES: readonly ModuleDef[] = [
   { ...page('roles', '/admin/roles', 'บทบาท & สิทธิ์', 'system', 'roles.manage', '/api/admin/roles'), superAdminOnly: true },
   { ...page('app_management', '/admin/app-management', 'App Management · จัดการระบบ', 'system', 'app_management.manage', '/api/admin/app/overview'), superAdminOnly: true },
   { ...page('settings', '/admin/settings', 'ตั้งค่าระบบ', 'system', 'settings.manage', '/api/admin/settings'), superAdminOnly: true },
+  { ...page('salary_policy', '/admin/salary-policy', 'หลักเกณฑ์ปรับค่าจ้าง', 'system', 'salary_policy.manage', '/api/performance-evaluations/salary-policy'), superAdminOnly: true },
   page('security', '/security', 'ความปลอดภัย & MFA', 'system', 'security.self', '/api/security/status'),
   page('help', '/help', 'คู่มือการใช้งาน', 'system', 'help.view', '/api/help'),
 ];
@@ -371,7 +373,7 @@ export function viewPermission(m: ModuleDef): string {
  * never grantable through the role editor, and the API checks the role itself, not just the permission.
  */
 export const SUPER_ADMIN_ROLE = 'super_admin';
-export const RESERVED_PERMISSIONS: readonly string[] = ['users.manage', 'roles.manage', 'settings.manage', 'payroll_layout.manage', 'app_management.manage', ...Object.values(PERIOD_ADMIN)];
+export const RESERVED_PERMISSIONS: readonly string[] = ['users.manage', 'roles.manage', 'settings.manage', 'payroll_layout.manage', 'app_management.manage', 'salary_policy.manage', ...Object.values(PERIOD_ADMIN)];
 
 export function isSuperAdmin(roles: readonly string[]): boolean {
   return roles.includes(SUPER_ADMIN_ROLE);
@@ -394,7 +396,7 @@ export function permissionCatalogue(): string[] {
   for (const p of PAGE_MODULES) perms.add(p.perm);
   for (const extra of ['payroll.calculate', 'payroll.approve', 'payroll.publish', 'payroll.export', 'workflow.approve', 'workflow.approve_any', 'reports.export',
     'attendance_import.create', 'attendance_import.update', 'ot_review.update', 'attendance_file.import', 'shift_groups.manage', 'shift_schedule.manage', 'payroll_preview.export', 'org_chart.update', 'org_chart.import', 'org_chart.export', 'payslip_ytd.view',
-    'payroll.accounting.review', 'payroll.accounting.review.submit', 'payroll.accounting.signoff', 'payroll_hold.resolve', 'payroll_attendance.confirm', 'attendance.correct', 'company_mapping.view', 'company_mapping.manage', 'employee_company.transfer', 'payroll_selection.view', 'payroll_selection.manage', 'payroll_selection.override', 'employee_contract.view', 'employee_contract.manage', 'pay_frequency.manage', 'holiday_calendar.create', 'holiday_calendar.update', 'holiday_calendar.delete', 'holiday_calendar.approve', 'holiday_calendar.import', 'holiday_calendar.export', 'attendance_exemption.view', 'attendance_exemption.manage', 'org_assignment.manage']) perms.add(extra);
+    'payroll.accounting.review', 'payroll.accounting.review.submit', 'payroll.accounting.signoff', 'payroll_hold.resolve', 'payroll_attendance.confirm', 'attendance.correct', 'company_mapping.view', 'company_mapping.manage', 'employee_company.transfer', 'payroll_selection.view', 'payroll_selection.manage', 'payroll_selection.override', 'employee_contract.view', 'employee_contract.manage', 'pay_frequency.manage', 'holiday_calendar.create', 'holiday_calendar.update', 'holiday_calendar.delete', 'holiday_calendar.approve', 'holiday_calendar.import', 'holiday_calendar.export', 'attendance_exemption.view', 'attendance_exemption.manage', 'org_assignment.manage', 'performance_evaluation.manage']) perms.add(extra);
   for (const r of RESERVED_PERMISSIONS) perms.delete(r);
   return [...perms].sort();
 }
