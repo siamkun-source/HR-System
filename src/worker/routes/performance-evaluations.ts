@@ -61,8 +61,8 @@ performanceEvaluationRoutes.put('/salary-policy', requireSuperAdmin, async (c) =
   for(let i=0;i<ranges.length;i++){
     if(ranges[i].min>ranges[i].max || (i>0 && ranges[i].min<=ranges[i-1].max)) throw badRequest('ช่วงคะแนนต้องไม่ทับซ้อนกัน');
   }
-  const first=ranges[0],last=ranges[ranges.length-1];
-  if(first.min!==0 || last.max!==100) throw badRequest('ช่วงคะแนนต้องครอบคลุม 0 ถึง 100');
+  const first=ranges.at(0),last=ranges.at(-1);
+  if(!first || !last || first.min!==0 || last.max!==100) throw badRequest('ช่วงคะแนนต้องครอบคลุม 0 ถึง 100');
   const db=c.env.DB;
   const created=await db.prepare(`INSERT INTO salary_adjustment_policies(company_id,name,effective_from,active,created_by)
     VALUES(?,?,?,1,?) RETURNING id`).bind(companyId,name,effectiveFrom,user.id).first<{id:number}>();
@@ -254,7 +254,7 @@ performanceEvaluationRoutes.post('/:id/signature', requirePerm('performance_eval
   const dataUrl=str(body,'dataUrl',{required:true,max:180000}) as string;
   const match=/^data:image\/png;base64,([A-Za-z0-9+/=]+)$/.exec(dataUrl);
   if(!match) throw badRequest('ไฟล์ลายเซ็นต้องเป็น PNG');
-  const binary=atob(match[1]);
+  const binary=atob(match[1] ?? '');
   if(binary.length<100||binary.length>120000) throw badRequest('ขนาดลายเซ็นไม่ถูกต้อง');
   const bytes=Uint8Array.from(binary,(ch)=>ch.charCodeAt(0));
   const digest=await crypto.subtle.digest('SHA-256',bytes);
