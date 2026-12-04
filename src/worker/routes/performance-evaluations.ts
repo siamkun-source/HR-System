@@ -384,8 +384,99 @@ performanceEvaluationRoutes.get('/:id', async (c) => {
     approvals: approvals.map((a) => ({ ...a, label: STEP_LABELS[a.step_code] })),
     signatures: signatures.results,
     users: Object.fromEntries(names.results.map((x) => [x.id, x.display_name])),
-    access: { edit: access.edit, submit: access.edit, cancel: access.cancel, decide: access.decide, sign: access.sign },
+    access: { edit: access.edit, submit: access.edit, cancel: access.cancel, decide: access.decide, sign: access.sign, export: exportable(row, approvals) },
     pending: pending ? { step: pending.step, stepCode: pending.step_code, label: STEP_LABELS[pending.step_code], blockedReason: decisionBlock(u, scope, row, approvals, pending) } : null,
+  });
+});
+
+// ---------- PDF export (read only) ----------
+
+/**
+ * An evaluation is exported only once its current submission went through every step: the status is approved (or
+ * completed = approved and acknowledged by the employee) and every step of the current round is approved or was
+ * skipped by the chain rules, with at least one real approval. Drafts, pending, returned (rejected) and cancelled
+ * evaluations are never exported.
+ */
+function exportable(row: Pick<EvalRow, 'status' | 'round'>, approvals: ApprovalRow[]): boolean {
+  if (row.status !== 'approved' && row.status !== 'completed') return false;
+  const current = approvals.filter((a) => a.round === row.round);
+  return row.round > 0 && current.some((a) => a.decision === 'approved') && current.every((a) => a.decision === 'approved' || a.decision === 'skipped');
+}
+
+/** A SQLite UTC datetime ('YYYY-MM-DD HH:MM:SS') as Bangkok local time 'YYYY-MM-DD HH:MM'; null stays null. */
+function bangkokDateTime(utc: string | null): string | null {
+  if (!utc) return null;
+  const ms = Date.parse(`${utc.replace(' ', 'T')}Z`);
+  if (Number.isNaN(ms)) return utc;
+  const t = bangkokNow(ms);
+  return `${t.date} ${t.time}`;
+}
+
+const safeFilePart = (s: string) => s.replace(/[^A-Za-z0-9_-]+/g, '-').replace(/^-+|-+$/g, '') || 'NA';
+
+/**
+ * The data of the PDF document, read fresh from the database on every request (so a document is always the current
+ * authorised state; the API is never cached). Same access rules as GET /:id (404 outside the user's scope). The
+ * payload is an explicit allowlist: no salary, payroll or salary-recommendation field, no signature image, IP or
+ * user agent. Nothing is written except the audit record of the export.
+ */
+performanceEvaluationRoutes.get('/:id/export', async (c) => {
+  const u = currentUser(c);
+  const id = intParam(c.req.param('id'));
+  const db = c.env.DB;
+  const row = await loadEvaluation(db, id);
+  const approvals = await approvalsOf(db, id);
+  const access = accessOf(u, await scopeOf(db, u), row, approvals);
+  if (!access.view) throw notFound('ไม่พบแบบประเมิน');
+  if (!exportable(row, approvals)) throw conflict('บันทึก PDF ได้เฉพาะแบบประเมินที่อนุมัติครบทุกขั้นตอนแล้วเท่านั้น');
+  const [criteria, scores, attendance, signatures, names, employee] = await Promise.all([
+    db.prepare('SELECT id, category, criterion, sort_order FROM performance_eval_criteria WHERE template_id = ? AND active = 1 ORDER BY sort_order').bind(row.template_id).all<CriterionRow>(),
+    db.prepare('SELECT criteria_id, score, comment FROM performance_eval_scores WHERE evaluation_id = ?').bind(id).all<{ criteria_id: number; score: number; comment: string | null }>(),
+    db.prepare('SELECT sick_days, personal_days, absent_days, late_count, late_minutes, warning_count FROM performance_eval_attendance WHERE evaluation_id = ?').bind(id)
+      .first<{ sick_days: number; personal_days: number; absent_days: number; late_count: number; late_minutes: number; warning_count: number }>(),
+    db.prepare('SELECT round, signature_type, user_id, signed_at FROM performance_eval_signatures WHERE evaluation_id = ? AND round = ? ORDER BY id').bind(id, row.round)
+      .all<{ round: number; signature_type: string; user_id: number; signed_at: string }>(),
+    db.prepare(`SELECT id, display_name FROM users WHERE id IN (SELECT actor_user_id FROM performance_eval_approvals WHERE evaluation_id = ?1
+        UNION SELECT approver_user_id FROM performance_eval_approvals WHERE evaluation_id = ?1 UNION SELECT user_id FROM performance_eval_signatures WHERE evaluation_id = ?1
+        UNION SELECT evaluator_user_id FROM performance_evaluations WHERE id = ?1 UNION SELECT submitted_by FROM performance_evaluations WHERE id = ?1)`).bind(id).all<{ id: number; display_name: string }>(),
+    db.prepare(`SELECT p.title AS position, d.name AS department FROM employees e LEFT JOIN positions p ON p.id = e.position_id LEFT JOIN departments d ON d.id = e.department_id
+        WHERE e.id = ?`).bind(row.employee_id).first<{ position: string | null; department: string | null }>(),
+  ]);
+  const name = new Map(names.results.map((x) => [x.id, x.display_name]));
+  const who = (uid: number | null) => (uid === null ? null : name.get(uid) ?? null);
+  const byCriterion = new Map(scores.results.map((s) => [s.criteria_id, s]));
+  const breakdown = row.breakdown_json ? (JSON.parse(row.breakdown_json) as AnnualBreakdown) : null;
+  const generated = bangkokNow(Date.now());
+  const period = row.evaluation_type === 'annual' ? String(row.cycle_year ?? row.due_date.slice(0, 4)) : `Probation-D${row.checkpoint_day}-${row.due_date}`;
+  await audit(c, 'performance_evaluation.exported', 'performance_evaluation', id, { format: 'pdf', status: row.status, round: row.round, version: row.version });
+  return c.json({
+    document: {
+      filename: `Performance-Evaluation-${safeFilePart(row.emp_code)}-${safeFilePart(period)}.pdf`,
+      generatedAt: `${generated.date} ${generated.time}`,
+      dataUpdatedAt: bangkokDateTime(row.updated_at),
+      version: row.version,
+    },
+    employee: {
+      code: row.emp_code, firstName: row.first_name, lastName: row.last_name, company: row.company_name,
+      position: employee?.position ?? null, department: employee?.department ?? null,
+    },
+    evaluation: {
+      id: row.id, type: row.evaluation_type, template: row.template_name, checkpointDay: row.checkpoint_day, cycleYear: row.cycle_year,
+      dueDate: row.due_date, status: row.status, round: row.round, submittedAt: bangkokDateTime(row.submitted_at), evaluator: who(row.evaluator_user_id),
+      scoreScale: parseScale(row.score_scale_json), passPercent: row.pass_percent, excellentPercent: row.excellent_percent,
+      totalScore: row.total_score, performancePercent: row.performance_percent, grade: row.grade, result: row.result,
+      probationDecision: row.probation_decision, probationExtendDays: row.probation_extend_days,
+      strengths: row.strengths, improvements: row.improvements, recommendation: row.recommendation, comment: row.comment, employeeComment: row.employee_comment,
+    },
+    criteria: criteria.results.map((k) => ({ order: k.sort_order, category: k.category, criterion: k.criterion, score: byCriterion.get(k.id)?.score ?? null, comment: byCriterion.get(k.id)?.comment ?? null })),
+    kpi: row.kpi_json ? (JSON.parse(row.kpi_json) as Partial<Record<KpiComponent, number>>) : null,
+    breakdown: breakdown ? { components: breakdown.components, total: breakdown.total, grade: breakdown.grade } : null,
+    attendance: attendance ?? null,
+    approvals: approvals.map((a) => ({
+      round: a.round, step: a.step, label: STEP_LABELS[a.step_code], decision: a.decision, actor: who(a.actor_user_id), assignee: who(a.approver_user_id),
+      comment: a.comment, decidedAt: bangkokDateTime(a.decided_at),
+    })),
+    signatures: signatures.results.map((s) => ({ type: s.signature_type, name: who(s.user_id), signedAt: bangkokDateTime(s.signed_at) })),
   });
 });
 

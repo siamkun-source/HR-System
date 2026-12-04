@@ -85,7 +85,8 @@ describe('security', () => {
     H.sql(`DELETE FROM user_roles WHERE user_id = ${uid('it_employee')}`);
     try {
       for (const r of [await c.employee.get('/api/performance-evaluations'), await c.employee.get('/api/performance-evaluations/templates'),
-        await c.employee.get('/api/performance-evaluations/1'), await c.employee.post('/api/performance-evaluations/1/decision', { decision: 'approved' })]) expect(r.status).toBe(403);
+        await c.employee.get('/api/performance-evaluations/1'), await c.employee.post('/api/performance-evaluations/1/decision', { decision: 'approved' }),
+        await c.employee.get('/api/performance-evaluations/1/export')]) expect(r.status).toBe(403);
     } finally {
       H.sql(roles.map((r) => `INSERT INTO user_roles (user_id, role_id) VALUES (${uid('it_employee')}, ${r});`).join(' '));
     }
@@ -258,6 +259,102 @@ describe('salary adjustment policy (recommendation only)', () => {
   });
 });
 
+describe('PDF export (read only, approved evaluations only)', () => {
+  const exp = (cl: Client, id: number) => cl.get(`/api/performance-evaluations/${id}/export`);
+  const displayName = (username: string) => String(H.sql(`SELECT display_name FROM users WHERE username = '${username}'`)[0]!.display_name);
+  /** every key of a JSON value, recursively */
+  const keysOf = (v: unknown): string[] => (Array.isArray(v) ? v.flatMap(keysOf) : v && typeof v === 'object' ? Object.entries(v).flatMap(([k, x]) => [k, ...keysOf(x)]) : []);
+
+  it('an approved and acknowledged evaluation: scores, approval history with names and times, signatures, file name', async () => {
+    const r = await exp(c.hr, annualId);
+    expect(r.status, r.text).toBe(200);
+    expect(r.headers.get('cache-control')).toContain('no-store');
+    const b = r.body;
+    expect(b.document.filename).toBe('Performance-Evaluation-E007-2026.pdf');
+    expect(b.document.generatedAt).toMatch(/^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/);
+    expect(b.employee).toMatchObject({ code: 'E007' });
+    expect(b.employee).toHaveProperty('position');
+    expect(b.employee).toHaveProperty('department');
+    expect(b.evaluation).toMatchObject({ id: annualId, type: 'annual', cycleYear: 2026, status: 'completed', round: 2, totalScore: 75.5, grade: 'C+', result: 'เกรด C+',
+      strengths: 'zz_test strengths', recommendation: 'zz_test recommendation', comment: 'zz_test comment', employeeComment: 'zz_test acknowledged', evaluator: displayName('it_payroll') });
+    expect(b.criteria).toHaveLength(10);
+    expect((b.criteria as Array<{ score: number; criterion: string }>).every((x) => x.score === 4 && /[฀-๿]/.test(x.criterion))).toBe(true); // Thai text as stored
+    expect(b.breakdown.total).toBe(75.5);
+    expect(b.kpi).toEqual({ kpi_dept: 80, kpi_personal: 70 });
+    expect(b.attendance).toMatchObject({ late_count: 6, absent_days: 4, warning_count: 1 });
+    const approvals = b.approvals as Array<{ round: number; label: string; decision: string; actor: string | null; comment: string | null; decidedAt: string | null }>;
+    // the returned first round stays in the history; the approved round names every approver
+    expect(approvals.find((a) => a.round === 1 && a.decision === 'rejected')).toMatchObject({ label: 'ผู้จัดการฝ่าย/แผนก', actor: displayName('it_locktest'), comment: 'zz_test please re-check KPI' });
+    expect(approvals.filter((a) => a.round === 2).map((a) => [a.label, a.decision, a.actor])).toEqual([
+      ['ผู้บังคับบัญชาโดยตรง', 'approved', displayName('it_payroll')],
+      ['ผู้จัดการฝ่าย/แผนก', 'approved', displayName('it_locktest')],
+      ['ฝ่ายทรัพยากรบุคคล (HR Manager)', 'approved', displayName('it_manager')],
+      ['กรรมการผู้จัดการ (MD)', 'approved', displayName('it_admin')],
+    ]);
+    expect(approvals.filter((a) => a.round === 2).every((a) => /^\d{4}-\d{2}-\d{2} \d{2}:\d{2}$/.test(a.decidedAt ?? ''))).toBe(true);
+    expect((b.signatures as Array<{ type: string; name: string }>).map((s) => [s.type, s.name])).toEqual([['evaluator', displayName('it_payroll')], ['employee_ack', displayName('it_employee')]]);
+  });
+
+  it('the same access as viewing: approvers, the supervisor line and the employee themselves; nobody else', async () => {
+    for (const cl of [c.staff, c.admin, c.sup, c.dm, c.employee]) expect((await exp(cl, annualId)).status).toBe(200);
+    expect((await exp(c.anon, annualId)).status).toBe(401);
+    expect((await exp(c.hr, 999_999)).status).toBe(404);
+  });
+
+  it('never contains salary, salary recommendation or payroll data, even for HR who sees the recommendation', async () => {
+    const id = Number(H.sql(`SELECT id AS n FROM performance_evaluations WHERE employee_id = ${empId('E007')} AND cycle_year = 2025`)[0]!.n);
+    expect((await c.hr.get(`/api/performance-evaluations/${id}`)).body.evaluation.salary_adjustment_value).toBe(2); // HR sees it on screen
+    for (const cl of [c.hr, c.admin]) {
+      const r = await exp(cl, id);
+      expect(r.status, r.text).toBe(200);
+      const keys = keysOf(r.body).join(' ');
+      expect(keys).not.toMatch(/salary|payroll|payslip|bank|tax|wage|object_key|sha256|\bip\b|user_agent/i);
+      expect(r.text).not.toMatch(/salary|base_salary|zz_test policy/i);
+    }
+  });
+
+  it('exporting changes nothing but the audit trail; a later authorised change is in the next export', async () => {
+    const id = Number(H.sql(`SELECT id AS n FROM performance_evaluations WHERE employee_id = ${empId('E007')} AND cycle_year = 2025`)[0]!.n);
+    const snapshot = () => JSON.stringify([H.sql(`SELECT * FROM performance_evaluations WHERE id = ${id}`), H.sql(`SELECT * FROM performance_eval_approvals WHERE evaluation_id = ${id} ORDER BY id`),
+      H.sql(`SELECT * FROM performance_eval_scores WHERE evaluation_id = ${id} ORDER BY id`), H.sql(`SELECT base_salary FROM employees WHERE emp_code = 'E007'`)]);
+    const before = snapshot();
+    const audits = n(`SELECT COUNT(*) AS n FROM audit_logs WHERE entity = 'performance_evaluation' AND entity_id = '${id}' AND action = 'performance_evaluation.exported'`);
+    const first = await exp(c.hr, id);
+    expect(first.body.evaluation).toMatchObject({ status: 'approved', employeeComment: null });
+    expect(snapshot()).toBe(before);
+    expect(n(`SELECT COUNT(*) AS n FROM audit_logs WHERE entity = 'performance_evaluation' AND entity_id = '${id}' AND action = 'performance_evaluation.exported'`)).toBe(audits + 1);
+    // the employee acknowledges through the workflow: the next document shows it, under a new data version
+    expect((await c.employee.post(`/api/performance-evaluations/${id}/signature`, { signatureType: 'employee_ack', dataUrl: png, comment: 'zz_test ack 2025' })).status).toBe(200);
+    const second = await exp(c.hr, id);
+    expect(second.body.evaluation).toMatchObject({ status: 'completed', employeeComment: 'zz_test ack 2025' });
+    expect(second.body.document.version).toBeGreaterThan(first.body.document.version);
+  }, 120_000); // several wrangler SQL calls
+
+  it('draft, pending, returned and cancelled evaluations are not exported (and the page is told so)', async () => {
+    const id = (await createAnnual(c.sup, 2023)).body.id as number;
+    const check = async (status: string) => {
+      expect(H.sql(`SELECT status FROM performance_evaluations WHERE id = ${id}`)[0]!.status).toBe(status);
+      for (const cl of [c.hr, c.sup]) {
+        expect((await exp(cl, id)).status, status).toBe(409);
+        expect((await cl.get(`/api/performance-evaluations/${id}`)).body.access.export, status).toBe(false);
+      }
+    };
+    await check('draft');
+    expect((await c.sup.put(`/api/performance-evaluations/${id}`, annualBody())).status).toBe(200);
+    expect((await c.sup.post(`/api/performance-evaluations/${id}/submit`)).status).toBe(200);
+    await check('pending_approval');
+    expect((await c.dm.post(`/api/performance-evaluations/${id}/decision`, { decision: 'approved' })).status).toBe(200);
+    await check('pending_approval'); // part of the chain approved is still incomplete
+    expect((await c.hr.post(`/api/performance-evaluations/${id}/decision`, { decision: 'rejected', comment: 'zz_test returned' })).status).toBe(200);
+    await check('rejected');
+    expect((await c.staff.post(`/api/performance-evaluations/${id}/cancel`, { reason: 'zz_test cleanup' })).status).toBe(200);
+    await check('cancelled');
+    // the employee never learns of an unapproved evaluation about themselves: 404, not 409
+    expect((await exp(c.employee, id)).status).toBe(404);
+    expect((await c.hr.get(`/api/performance-evaluations/${annualId}`)).body.access.export).toBe(true);
+  }, 120_000);
+});
+
 describe('probation checkpoints', () => {
   let probId = 0;
   it('the schedule creates 7/15/30/60/90 once, from the hire date (day 1), with the supervisor as evaluator', async () => {
@@ -285,6 +382,22 @@ describe('probation checkpoints', () => {
     expect((await c.dm.post(`/api/performance-evaluations/${id}/decision`, { decision: 'approved' })).status).toBe(200);
     const done = await c.hr.post(`/api/performance-evaluations/${id}/decision`, { decision: 'approved' });
     expect(done.body.status).toBe('approved');
+  });
+
+  it('PDF export of an approved checkpoint with every optional field empty: nothing is filled in', async () => {
+    const id = Number(H.sql(`SELECT id AS n FROM performance_evaluations WHERE employee_id = ${probId} AND checkpoint_day = 7`)[0]!.n);
+    const r = await c.hr.get(`/api/performance-evaluations/${id}/export`);
+    expect(r.status, r.text).toBe(200);
+    expect(r.body.document.filename).toMatch(/^Performance-Evaluation-ZPE001-Probation-D7-\d{4}-\d{2}-\d{2}\.pdf$/);
+    // ZPE001 has no position or department, and nobody wrote a comment: null, never a guessed value
+    expect(r.body.employee).toMatchObject({ code: 'ZPE001', position: null, department: null, company: 'zz_test performance' });
+    expect(r.body.evaluation).toMatchObject({ type: 'probation', checkpointDay: 7, scoreScale: [4, 3, 2, 1], totalScore: 75, result: 'ผ่านเกณฑ์',
+      strengths: null, improvements: null, recommendation: null, comment: null, employeeComment: null, grade: null, probationDecision: null });
+    expect(r.body.kpi).toBeNull();
+    expect(r.body.breakdown).toBeNull();
+    expect(r.body.signatures).toEqual([]);
+    expect((r.body.criteria as Array<{ score: number; comment: null }>).every((x) => x.score === 3 && x.comment === null)).toBe(true);
+    expect((r.body.approvals as Array<{ label: string }>).map((a) => a.label)).toEqual(['ผู้บังคับบัญชาโดยตรง', 'ผู้จัดการฝ่าย/แผนก', 'ฝ่ายทรัพยากรบุคคล (HR Manager)']);
   });
 
   it('90-day checkpoint: PDF bands, a probation decision is required, the chain ends at the MD', async () => {
@@ -379,6 +492,19 @@ describe('scope across companies', () => {
     expect(eligible.some((x) => x.emp_code === 'E006')).toBe(true);
     expect(eligible.some((x) => x.emp_code.startsWith('ZPE'))).toBe(false);
     expect((await createAnnual(c.dm, 2027, empId('ZPE002'))).status).toBe(404);
+  });
+
+  it('PDF export of another company\'s approved evaluation is refused (404, as for viewing)', async () => {
+    // ZPE002 has no supervisor: HR (evaluator) submits, both line steps are skipped, HR Manager and MD approve
+    expect((await c.staff.put(`/api/performance-evaluations/${otherId}`, annualBody())).status).toBe(200);
+    expect((await c.staff.post(`/api/performance-evaluations/${otherId}/submit`)).status).toBe(200);
+    for (const cl of [c.hr, c.admin]) expect((await cl.post(`/api/performance-evaluations/${otherId}/decision`, { decision: 'approved' })).status).toBe(200);
+    expect(H.sql(`SELECT status FROM performance_evaluations WHERE id = ${otherId}`)[0]!.status).toBe('approved');
+    expect((await c.dm.get(`/api/performance-evaluations/${otherId}/export`)).status).toBe(404); // HR of another company
+    for (const cl of [c.sup, c.employee]) expect((await cl.get(`/api/performance-evaluations/${otherId}/export`)).status).toBe(404);
+    const ok = await c.staff.get(`/api/performance-evaluations/${otherId}/export`); // organisation-wide HR
+    expect(ok.status, ok.text).toBe(200);
+    expect((ok.body.approvals as Array<{ decision: string }>).map((a) => a.decision)).toEqual(['skipped', 'skipped', 'approved', 'approved']);
   });
 
   it('organisation-wide HR (employees.all) still sees every company', async () => {

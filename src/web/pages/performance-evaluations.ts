@@ -4,6 +4,7 @@ import { get, post, put } from '../api';
 import { h, mount, loading, errorBox, modal, toast, type Child } from '../dom';
 import { can } from '../app';
 import { lookup } from './crud';
+import { exportEvaluationPdf } from './performance-evaluation-pdf';
 import { ANNUAL_COMPONENTS, COMPONENT_LABELS, KPI_COMPONENTS, annualScore, scorePercent, type AnnualWeights, type KpiComponent } from '../../shared/performance';
 
 interface Template {
@@ -32,7 +33,7 @@ interface Detail {
   approvals: Approval[];
   signatures: Array<{ round: number; signature_type: string; user_id: number; signed_at: string }>;
   users: Record<string, string>;
-  access: { edit: boolean; submit: boolean; cancel: boolean; decide: boolean; sign: string[] };
+  access: { edit: boolean; submit: boolean; cancel: boolean; decide: boolean; sign: string[]; export: boolean };
   pending: { label: string; blockedReason: string | null } | null;
   /** annual reviews, HR / MD / Super Admin only: the salary policy the final approval uses (null = none defined) */
   salaryPolicy?: { id: number; name: string; effective_from: string } | null;
@@ -227,6 +228,25 @@ async function detail(id: number, templates: Template[], reload: () => void): Pr
   if (d.access.decide) {
     actions.push(h('button', { class: 'btn primary', onclick: run(() => post(`/api/performance-evaluations/${id}/decision`, { decision: 'approved', comment: decisionComment.value }), 'อนุมัติแล้ว') }, 'อนุมัติ'));
     actions.push(h('button', { class: 'btn', onclick: run(() => post(`/api/performance-evaluations/${id}/decision`, { decision: 'rejected', comment: decisionComment.value }), 'ส่งกลับแก้ไขแล้ว') }, 'ส่งกลับแก้ไข'));
+  }
+  // PDF: only for an evaluation approved through every step (the server decides, and checks again on export)
+  if (d.access.export) {
+    const pdf: HTMLButtonElement = h('button', { class: 'btn', 'data-action': 'export-pdf', onclick: async () => {
+      pdf.disabled = true;
+      pdf.textContent = 'กำลังเตรียม PDF…';
+      msg.textContent = '';
+      try {
+        await exportEvaluationPdf(id);
+        toast('เตรียมเอกสาร PDF แล้ว เลือก “บันทึกเป็น PDF” ในหน้าต่างพิมพ์');
+      } catch (x) {
+        msg.textContent = `บันทึก PDF ไม่สำเร็จ: ${message(x)}`;
+        toast('บันทึก PDF ไม่สำเร็จ', 'error');
+      } finally {
+        pdf.disabled = false;
+        pdf.textContent = 'บันทึก PDF';
+      }
+    } }, 'บันทึก PDF');
+    actions.push(pdf);
   }
   if (d.access.cancel) {
     actions.push(h('button', { class: 'btn', onclick: run(async () => {
