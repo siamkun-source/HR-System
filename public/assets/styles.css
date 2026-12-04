@@ -1082,3 +1082,40 @@ button.kpi { text-align: left; font: inherit; color: inherit; cursor: pointer; }
 .lang-card .flag { width: 3.4rem; height: auto; border-radius: 4px; box-shadow: 0 1px 3px rgba(15, 23, 42, 0.25); }
 .lang-name { font-size: 1.35rem; font-weight: 600; }
 .lang-empty { margin: 0; color: var(--text-2); text-align: center; }
+
+/* performance evaluation PDF: an A4 document printed by the browser (which shapes Thai text), shown only while printing */
+#eval-print { display: none; }
+@page eval-a4 { size: A4 portrait; margin: 14mm 13mm 15mm; }
+@media print {
+  body.print-eval > :not(#eval-print) { display: none !important; }
+  body.print-eval { background: #fff !important; padding: 0 !important; }
+  body.print-eval #eval-print { display: block; page: eval-a4; }
+}
+.eval-doc { font-family: var(--font-sans); color: #000; background: #fff; font-size: 10pt; line-height: 1.5; }
+.eval-doc h1 { font-size: 15pt; margin: 2pt 0; color: #00336e; }
+.eval-doc h2 { font-size: 11pt; margin: 10pt 0 4pt; padding-bottom: 2pt; border-bottom: 1.2pt solid #00336e; color: #00336e; break-after: avoid; page-break-after: avoid; }
+.eval-doc h3 { font-size: 10pt; margin: 6pt 0 3pt; break-after: avoid; }
+.eval-doc p { margin: 0; }
+.eval-doc-head { display: flex; justify-content: space-between; align-items: flex-start; gap: 12pt; padding-bottom: 6pt; border-bottom: 2pt solid #00336e; }
+.eval-doc-company { font-size: 12pt; font-weight: 700; }
+.eval-doc-sub { color: #334155; }
+.eval-doc-meta { display: grid; grid-template-columns: auto auto; gap: 1pt 8pt; margin: 0; font-size: 9pt; white-space: nowrap; }
+.eval-doc-meta dt { color: #475569; }
+.eval-doc-meta dd { margin: 0; text-align: right; }
+.eval-doc table { width: 100%; border-collapse: collapse; margin: 0; }
+.eval-doc th, .eval-doc td { border: 0.6pt solid #94a3b8; padding: 2.5pt 5pt; text-align: left; vertical-align: top; overflow-wrap: break-word; }
+.eval-doc thead th { background: #e8eef6; font-weight: 700; }
+.eval-doc thead { display: table-header-group; }
+.eval-doc tr { break-inside: avoid; page-break-inside: avoid; }
+.eval-doc .num { text-align: right; white-space: nowrap; }
+.eval-doc-kv th { width: 30%; background: #f5f7fa; font-weight: 600; }
+.eval-doc-total th, .eval-doc-total td { font-weight: 700; background: #f5f7fa; }
+.eval-doc-result td { font-weight: 700; }
+.eval-doc-text { white-space: pre-wrap; }
+.eval-doc-scores { table-layout: fixed; }
+.eval-doc-scores thead th:nth-child(1) { width: 7%; }
+.eval-doc-scores thead th:nth-child(2) { width: 20%; }
+.eval-doc-scores thead th:nth-child(3) { width: 43%; }
+.eval-doc-scores thead th:nth-child(4) { width: 11%; }
+.eval-doc-scores thead th:nth-child(5) { width: 19%; }
+.eval-doc-foot { margin-top: 12pt; padding-top: 4pt; border-top: 0.6pt solid #94a3b8; font-size: 8pt; color: #475569; }

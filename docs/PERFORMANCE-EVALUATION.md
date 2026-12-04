@@ -139,6 +139,39 @@ the probation job (independent: `Promise.allSettled`), with "today" in Bangkok t
   user `system`, details `{today, created, cancelled, skippedNoEvaluator}`. A Super Admin can also run it on demand
   (`POST /api/performance-evaluations/admin/run-schedule`).
 
+## PDF export
+
+The detail dialog shows **บันทึก PDF** only when the server says the evaluation is exportable (`access.export` of
+`GET /api/performance-evaluations/:id`): status `approved` or `completed` (approved, then acknowledged by the employee),
+and every step of the current submission approved or skipped by the chain rules. Drafts, pending, returned and
+cancelled evaluations have no button, and the API refuses them (409).
+
+- **Data.** `GET /api/performance-evaluations/:id/export` returns an allowlisted payload read fresh on every call
+  (API responses are `no-store`): company, employee code, name, position, department; type, template, round, due date,
+  evaluator; criteria with scores and comments; annual components, KPI and attendance figures; total, grade, result,
+  probation decision; comments; the approval history of every submission (step, approver name, decision, Bangkok time,
+  comment); the signature records (type, name, time). Missing values stay empty (shown as "—"), nothing is inferred.
+  Position and department are the employee record on the day of export (the evaluation does not snapshot them); the
+  document says so.
+- **Never in it.** Salary, the salary recommendation, policy, payroll, bank or tax data, signature images, IP and user
+  agent. Tests check the keys and the text of the payload.
+- **Access.** Same rule as viewing: HR / MD within their company scope, the supervisor line, the evaluator, the
+  approvers, and the employee for their own approved evaluation. Anyone else gets 404, also for another company's
+  evaluation. Exporting writes only an audit record (`performance_evaluation.exported`).
+- **Rendering.** The browser prints the document (`src/web/pages/performance-evaluation-pdf.ts`, styles `.eval-doc` in
+  `styles.css`) on a named A4 page, so Thai is shaped by the browser's text engine with the system Thai font, like the
+  payslip and the org chart. The suggested file name is `Performance-Evaluation-{employee-code}-{period}.pdf` (period:
+  the year, or `Probation-D{day}-{due date}`); the user chooses "Save as PDF" in the print dialog. The document is
+  marked `translate="no"`, so it stays in Thai whatever the UI language.
+- **Current state.** Each click fetches the data again; the footer shows the generation time, the last data update and
+  the data version. A document saved earlier is not updated by later changes; the footer tells readers to use a newly
+  issued one.
+
+Why not a server-generated file: the Worker has no PDF library, and the usual Worker option (pdf-lib with fontkit)
+does not apply the font's mark positioning, so Thai vowels and tone marks overlap. A one-click server-side file with
+correct Thai would need Cloudflare Browser Rendering (a paid binding and a new dependency); it can replace the print step
+later without changing the export API.
+
 ## Approver substitution (not available)
 
 There is no way to change an approver after submission. A step approver is fixed when the evaluation is submitted:

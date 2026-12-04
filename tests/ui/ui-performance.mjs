@@ -5,6 +5,9 @@
 // the employee sees the result read-only without salary fields. HR / MD are told that no salary policy applies; the
 // Super Admin salary-policy page refuses a band set that does not start at 0 and saves a valid one. Phone layout
 // without page overflow; no console errors and no HTTP 5xx.
+// PDF: no button while pending; once approved the export shows a loading state, names the file, prints only the A4
+// document (page.pdf(): A4 size, Thai text decoded from the embedded fonts, approvers, no salary), cleans up, and
+// shows a refused export as an error.
 // usage: node tests/ui/ui-performance.mjs [--out <dir>]
 import { chromium } from 'playwright-core';
 import { execFileSync, spawn } from 'node:child_process';
@@ -12,6 +15,7 @@ import { createHmac, randomBytes } from 'node:crypto';
 import { join } from 'node:path';
 import { mkdirSync } from 'node:fs';
 import { ROOT, EXE, SERVER_SPAWN, arg, outDir, freePort, stopServer } from './lib/env.mjs';
+import { readPdf } from './lib/pdf-text.mjs';
 
 const W = join('node_modules', 'wrangler', 'bin', 'wrangler.js');
 const OUT = arg('out') || outDir('performance');
@@ -148,6 +152,7 @@ try {
   const hrText = (await m.textContent()) ?? '';
   check('HR: the missing salary policy is announced before the final approval', hrText.includes('ยังไม่มีหลักเกณฑ์ปรับค่าจ้าง'));
   check('HR: both rounds are in the timeline', hrText.includes('การส่งครั้งที่ 1') && hrText.includes('การส่งครั้งที่ 2'));
+  check('HR: no "บันทึก PDF" while the review is still pending', (await m.locator('.modal-actions button:text-is("บันทึก PDF")').count()) === 0);
   await click(hr.page, m, 'อนุมัติ');
   const md = await session('p_md');
   m = await openEval(md.page, id);
@@ -167,6 +172,47 @@ try {
   check('employee: no salary recommendation or policy notice', !empText.includes('ปรับค่าจ้าง'));
   check('employee: no edit or approve buttons; scores are read-only', !(await m.locator('.modal-actions button:text-is("อนุมัติ"), .modal-actions button:text-is("บันทึกคะแนน")').count()) && (await m.locator('tbody select:not([disabled])').count()) === 0);
   check('employee: the acknowledgement signature is offered', empText.includes('บันทึกลายเซ็น'));
+
+  // ---- PDF of the approved review: MD and the employee get the button; the document is a real A4 PDF in Thai --------
+  m = await openEval(md.page, id);
+  check('MD: "บันทึก PDF" is offered once every step is approved', (await m.locator('.modal-actions button:text-is("บันทึก PDF")').count()) === 1);
+  const p = emp.page;
+  m = await openEval(p, id);
+  // the print dialog cannot be driven headless: record the call instead, and keep the print layout for page.pdf()
+  await p.evaluate(() => { window.__printed = null; window.print = () => { window.__printed = { title: document.title, cls: document.body.className }; }; });
+  await p.route('**/api/performance-evaluations/*/export', async (r) => { await new Promise((x) => setTimeout(x, 700)); await r.continue(); });
+  const pdfBtn = m.locator('.modal-actions button[data-action="export-pdf"]');
+  await pdfBtn.click();
+  check('PDF: a loading state while the data is fetched', (await pdfBtn.textContent())?.includes('กำลังเตรียม PDF') && await pdfBtn.isDisabled());
+  await p.waitForFunction(() => window.__printed !== null, null, { timeout: 15000 });
+  await p.unroute('**/api/performance-evaluations/*/export');
+  const printed = await p.evaluate(() => window.__printed);
+  check('PDF: the file name is Performance-Evaluation-{code}-{period}', printed.title === `Performance-Evaluation-E007-${y}`, printed.title);
+  check('PDF: success message and the button is ready again', ((await p.textContent('#toasts')) ?? '').includes('บันทึกเป็น PDF') && (await pdfBtn.textContent()) === 'บันทึก PDF' && !(await pdfBtn.isDisabled()));
+  const docText = (await p.textContent('#eval-print')) ?? '';
+  const salary = String(sql("SELECT base_salary FROM employees WHERE emp_code = 'E007'")[0].base_salary ?? '');
+  const people = ['ทดสอบ p_sup', 'ทดสอบ p_dm', 'ทดสอบ p_hr', 'ทดสอบ p_md'];
+  check('PDF document: employee, criteria scores, total, grade, approvers by name with times', docText.includes('E007') && docText.includes('4 / 5') && /เกรด/.test(docText)
+    && people.every((x) => docText.includes(x)) && /\d{4}-\d{2}-\d{2} \d{2}:\d{2}/.test(docText) && docText.includes('uitest กรุณาตรวจ KPI อีกครั้ง'));
+  check('PDF document: no salary amount or recommendation', !!salary && !docText.includes(salary) && !docText.includes(Number(salary).toLocaleString('en-US')) && !docText.includes('ข้อเสนอปรับค่าจ้าง'));
+  await p.emulateMedia({ media: 'print' });
+  await p.setViewportSize({ width: 794, height: 1123 });
+  await p.screenshot({ path: join(OUT, 'pdf-print-layout.png'), fullPage: true });
+  const pdfPath = join(OUT, `${printed.title}.pdf`);
+  const pdf = readPdf(await p.pdf({ path: pdfPath, preferCSSPageSize: true, printBackground: true }));
+  const flat = pdf.text.replace(/\s+/g, '');
+  check('PDF file: A4 portrait (595 × 842 pt)', !!pdf.size && Math.abs(pdf.size.width - 595.3) < 2 && Math.abs(pdf.size.height - 841.9) < 2, JSON.stringify(pdf.size) + ` · ${pdf.pages} page(s)`);
+  check('PDF file: Thai text is embedded as Thai characters (title, labels, approvers)', ['แบบบันทึกผลการประเมินการปฏิบัติงาน', 'ประวัติการอนุมัติ', 'กรรมการผู้จัดการ(MD)', 'ทดสอบp_md', 'E007'].every((x) => flat.includes(x)), `fonts: ${pdf.fonts.join(', ')}`);
+  check('PDF file: only the evaluation document is printed (no menu or dialog)', !flat.includes('รอฉันอนุมัติ') && !flat.includes('บันทึกลายเซ็น'));
+  await p.emulateMedia({ media: 'screen' });
+  await p.evaluate(() => window.dispatchEvent(new window.Event('afterprint')));
+  check('PDF: after printing the document is removed and the title restored', (await p.locator('#eval-print').count()) === 0 && !(await p.evaluate(() => document.body.classList.contains('print-eval'))) && !(await p.title()).startsWith('Performance-Evaluation'));
+  // an export refused by the server (e.g. the evaluation changed meanwhile) shows the reason and keeps the dialog usable
+  await p.route('**/api/performance-evaluations/*/export', (r) => r.fulfill({ status: 409, contentType: 'application/json', body: JSON.stringify({ error: { code: 'conflict', message: 'บันทึก PDF ได้เฉพาะแบบประเมินที่อนุมัติครบทุกขั้นตอนแล้วเท่านั้น' } }) }));
+  await pdfBtn.click();
+  await p.waitForTimeout(600);
+  check('PDF: an error is shown and nothing is printed', ((await m.locator('.form-msg').last().textContent()) ?? '').includes('บันทึก PDF ไม่สำเร็จ') && (await p.locator('#eval-print').count()) === 0 && (await pdfBtn.textContent()) === 'บันทึก PDF');
+  await p.unroute('**/api/performance-evaluations/*/export');
 
   // ---- Super Admin: salary policy page ------------------------------------------------------------------------------
   const admin = await session('p_admin');
